@@ -1460,7 +1460,11 @@ class PlayerPage extends StatefulWidget {
 class _PlayerPageState extends State<PlayerPage> {
   static const int _chunkSeconds = 180;
   static const int _overlapSeconds = 15;
-  static const String _modelName = 'gemini-3.5-flash-lite';
+  static const List<String> _fallbackModels = [
+    'gemini-3.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+  ];
   static const String _whisperFolderName = 'sherpa-onnx-whisper-tiny';
   static const List<double> _speedOptions = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
@@ -1693,7 +1697,6 @@ class _PlayerPageState extends State<PlayerPage> {
       _statusText = 'Video dimuat: $displayName';
     });
 
-    // Cek status selesai/belum selesai dari riwayat
     final prefs = await SharedPreferences.getInstance();
     final rawLibrary = prefs.getString('jp_vt_library') ?? '[]';
     bool recComplete = false;
@@ -1999,7 +2002,7 @@ class _PlayerPageState extends State<PlayerPage> {
         final audioBytes = await chunkFile.readAsBytes();
         final base64Audio = base64Encode(audioBytes);
 
-        final chunkSegments = await _sendToGeminiWithRotation(
+        final chunkSegments = await _sendToGeminiWithFallback(
           base64Audio: base64Audio,
           offsetSec: startSec,
           carryOverContext: carryOverContext,
@@ -2095,7 +2098,7 @@ class _PlayerPageState extends State<PlayerPage> {
       await showCompletionNotification(
         title: 'Terjemahan Terhenti',
         body:
-            '$_videoName berhenti (${_segments.length} kalimat sudah tersimpan). Tekan "Lanjutkan".',
+            '$_videoName berhenti (${_segments.length} kalimat sudah tersimpan).',
       );
     } finally {
       await _stopBackgroundService();
@@ -2106,7 +2109,51 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
 
+  Future<List<SubtitleSegment>> _sendToGeminiWithFallback({
+    required String base64Audio,
+    required double offsetSec,
+    required String carryOverContext,
+    required int chunkIndex,
+    required int totalChunks,
+  }) async {
+    Object? lastErr;
+    for (int mIdx = 0; mIdx < _fallbackModels.length; mIdx++) {
+      final modelName = _fallbackModels[mIdx];
+      try {
+        if (mIdx > 0) {
+          final switchMsg =
+              'Model sibuk, beralih ke $modelName (bag. $chunkIndex/$totalChunks)...';
+          if (mounted) {
+            setState(() => _statusText = switchMsg);
+          }
+          await _updateBackgroundService(switchMsg);
+        }
+        return await _sendToGeminiWithRotation(
+          modelName: modelName,
+          base64Audio: base64Audio,
+          offsetSec: offsetSec,
+          carryOverContext: carryOverContext,
+          chunkIndex: chunkIndex,
+          totalChunks: totalChunks,
+        );
+      } catch (e) {
+        lastErr = e;
+        final errStr = e.toString();
+        final isRetryableModelErr = errStr.contains('(503)') ||
+            errStr.contains('(500)') ||
+            errStr.contains('(502)') ||
+            errStr.contains('(504)') ||
+            errStr.contains('(404)');
+        if (!isRetryableModelErr || mIdx == _fallbackModels.length - 1) {
+          rethrow;
+        }
+      }
+    }
+    throw Exception('Semua model Gemini gagal: $lastErr');
+  }
+
   Future<List<SubtitleSegment>> _sendToGeminiWithRotation({
+    required String modelName,
     required String base64Audio,
     required double offsetSec,
     required String carryOverContext,
@@ -2117,7 +2164,7 @@ class _PlayerPageState extends State<PlayerPage> {
     while (keyAttempts < _apiKeys.length) {
       final apiKey = _apiKeys[_currentKeyIndex % _apiKeys.length];
       final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$_modelName:generateContent?key=$apiKey',
+        'https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey',
       );
 
       final contextNote = carryOverContext.isEmpty
@@ -2173,7 +2220,7 @@ Aturan:
         }
       });
 
-      const List<int> retryDelaysSec = [5, 8, 12];
+      const List<int> retryDelaysSec = [4, 7];
       http.Response? response;
       Object? lastNetworkError;
 
@@ -2198,7 +2245,7 @@ Aturan:
           if (attempt < retryDelaysSec.length) {
             final waitSec = retryDelaysSec[attempt];
             final retryMsg =
-                'Server sibuk (${response.statusCode}) bag. $chunkIndex/$totalChunks. Ulang ${attempt + 1}/${retryDelaysSec.length} dlm ${waitSec}d...';
+                '$modelName sibuk (${response.statusCode}) bag. $chunkIndex/$totalChunks. Ulang ${attempt + 1}/${retryDelaysSec.length} dlm ${waitSec}d...';
             if (mounted) {
               setState(() => _statusText = retryMsg);
             }
@@ -2265,7 +2312,8 @@ Aturan:
       }
 
       if (response.statusCode != 200) {
-        throw Exception('Gemini API (${response.statusCode}): ${response.body}');
+        throw Exception(
+            'Gemini API ($modelName) (${response.statusCode}): ${response.body}');
       }
 
       final jsonResp = jsonDecode(response.body) as Map<String, dynamic>;
