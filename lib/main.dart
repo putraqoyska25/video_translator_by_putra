@@ -7,16 +7,35 @@ import 'package:ffmpeg_kit_flutter_new/ffprobe_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/return_code.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 import 'package:video_player/video_player.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   sherpa_onnx.initBindings();
+  FlutterForegroundTask.initCommunicationPort();
   runApp(const JpVideoTranslatorApp());
+}
+
+@pragma('vm:entry-point')
+void startBgCallback() {
+  FlutterForegroundTask.setTaskHandler(_KeepAliveTaskHandler());
+}
+
+class _KeepAliveTaskHandler extends TaskHandler {
+  @override
+  Future<void> onStart(DateTime timestamp, TaskStarter starter) async {}
+
+  @override
+  void onRepeatEvent(DateTime timestamp) {}
+
+  @override
+  Future<void> onDestroy(DateTime timestamp) async {}
 }
 
 class JpVideoTranslatorApp extends StatelessWidget {
@@ -25,7 +44,7 @@ class JpVideoTranslatorApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'JP Video Translator',
+      title: 'JP Video Translator by putra',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark().copyWith(
         colorScheme: ColorScheme.fromSeed(
@@ -35,7 +54,7 @@ class JpVideoTranslatorApp extends StatelessWidget {
         scaffoldBackgroundColor: const Color(0xFF10140E),
         cardColor: const Color(0xFF1B2217),
       ),
-      home: const HomePage(),
+      home: const HomeShellPage(),
     );
   }
 }
@@ -62,6 +81,12 @@ class ProjectFolder {
         'name': name,
         'createdAt': createdAt,
       };
+
+  ProjectFolder copyWith({String? name}) => ProjectFolder(
+        id: id,
+        name: name ?? this.name,
+        createdAt: createdAt,
+      );
 }
 
 class TranslatedVideoRecord {
@@ -247,81 +272,93 @@ class SubtitleSegment {
       };
 }
 
-class HomePage extends StatefulWidget {
-  const HomePage({super.key});
-
-  @override
-  State<HomePage> createState() => _HomePageState();
+String fmtDuration(double seconds) {
+  final total = seconds.round().clamp(0, 999999);
+  final m = total ~/ 60;
+  final s = total % 60;
+  return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
 }
 
-class _HomePageState extends State<HomePage> {
-  static const int _chunkSeconds = 180; // 3 menit per potongan audio
-  static const int _overlapSeconds = 15; // 15 detik overlap untuk dialog anime
-  static const String _modelName = 'gemini-3.5-flash-lite';
+String fmtDateShort(int millis) {
+  if (millis <= 0) return '-';
+  final dt = DateTime.fromMillisecondsSinceEpoch(millis);
+  final y = dt.year.toString();
+  final mo = dt.month.toString().padLeft(2, '0');
+  final d = dt.day.toString().padLeft(2, '0');
+  final h = dt.hour.toString().padLeft(2, '0');
+  final mi = dt.minute.toString().padLeft(2, '0');
+  return '$y/$mo/$d $h:$mi';
+}
 
+// =====================================================================
+// HALAMAN UTAMA (BERANDA + FOLDER PROJEK) ALA POWERDIRECTOR
+// =====================================================================
+class HomeShellPage extends StatefulWidget {
+  const HomeShellPage({super.key});
+
+  @override
+  State<HomeShellPage> createState() => _HomeShellPageState();
+}
+
+class _HomeShellPageState extends State<HomeShellPage> {
   static const String _whisperArchiveUrl =
       'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2';
   static const String _whisperFolderName = 'sherpa-onnx-whisper-tiny';
 
-  static const List<double> _speedOptions = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
-
-  VideoPlayerController? _videoController;
-  File? _selectedVideo;
-  String _videoName = '';
-  double _currentPosition = 0.0;
-  double _videoDuration = 0.0;
-  bool _isDraggingSlider = false;
-  double _sliderValue = 0.0;
-  double _playbackSpeed = 1.0;
-
-  int _activeIndex = -1;
-  int _activeKotobaIndex = -1;
-
-  List<SubtitleSegment> _segments = [];
-  List<String> _apiKeys = [];
-  int _currentKeyIndex = 0;
-
+  int _tabIndex = 0; // 0 = Beranda, 1 = Folder Projek
   List<ProjectFolder> _folders = [];
   List<TranslatedVideoRecord> _library = [];
-  String? _activeFolderId;
+  String? _selectedFolderId;
 
-  bool _isProcessing = false;
-  bool _isDownloadingModel = false;
+  final Set<String> _selectedPaths = {};
+  bool get _isSelecting => _selectedPaths.isNotEmpty;
+
+  List<String> _apiKeys = [];
   bool _modelReady = false;
+  bool _isDownloadingModel = false;
   double _modelDownloadProgress = 0.0;
   String _modelStatusText = 'Belum diunduh';
-
-  bool _showRomaji = true;
-  bool _showReading = true;
-  bool _autoScroll = true;
-  String _statusText = 'Pilih video Jepang/anime atau buka Folder.';
-  double _progress = 0.0;
-
-  final ScrollController _scrollController = ScrollController();
-  final Map<int, GlobalKey> _itemKeys = {};
 
   @override
   void initState() {
     super.initState();
-    _loadApiKeys();
-    _loadLibraryAndFolders();
-    _checkOfflineModel();
+    _initForegroundTask();
+    _loadAllData();
   }
 
-  @override
-  void dispose() {
-    _videoController?.removeListener(_onVideoTick);
-    _videoController?.dispose();
-    _scrollController.dispose();
-    super.dispose();
+  void _initForegroundTask() {
+    FlutterForegroundTask.init(
+      androidNotificationOptions: AndroidNotificationOptions(
+        channelId: 'jp_vt_bg_channel',
+        channelName: 'Proses Terjemahan Video',
+        channelDescription:
+            'Menjaga proses terjemahan video tetap berjalan di latar belakang.',
+        channelImportance: NotificationChannelImportance.LOW,
+        priority: NotificationPriority.LOW,
+      ),
+      iosNotificationOptions: const IOSNotificationOptions(
+        showNotification: false,
+        playSound: false,
+      ),
+      foregroundTaskOptions: ForegroundTaskOptions(
+        eventAction: ForegroundTaskEventAction.nothing(),
+        autoRunOnBoot: false,
+        allowWakeLock: true,
+        allowWifiLock: true,
+      ),
+    );
   }
 
-  // ---------- Penyimpanan Folder & Riwayat Video ----------
+  Future<void> _loadAllData() async {
+    await _loadLibraryAndFolders();
+    await _loadApiKeys();
+    await _checkOfflineModel();
+  }
+
   Future<void> _loadLibraryAndFolders() async {
     final prefs = await SharedPreferences.getInstance();
     final rawFolders = prefs.getString('jp_vt_folders') ?? '[]';
     final rawLibrary = prefs.getString('jp_vt_library') ?? '[]';
-
     try {
       final fList = (jsonDecode(rawFolders) as List<dynamic>)
           .map((e) => ProjectFolder.fromJson(e as Map<String, dynamic>))
@@ -354,43 +391,25 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Future<void> _upsertVideoRecord({
-    required String videoPath,
-    required String videoName,
-    required String cacheFileName,
-    required int segmentCount,
-    required double durationSec,
-    required bool isComplete,
-    required bool hasOfflineAlignment,
-  }) async {
-    final existingIdx = _library.indexWhere((r) => r.videoPath == videoPath);
-    final String? keptFolderId = existingIdx >= 0
-        ? _library[existingIdx].folderId
-        : _activeFolderId;
-
-    final record = TranslatedVideoRecord(
-      videoPath: videoPath,
-      videoName: videoName,
-      cacheFileName: cacheFileName,
-      folderId: keptFolderId,
-      segmentCount: segmentCount,
-      durationSec: durationSec,
-      isComplete: isComplete,
-      hasOfflineAlignment: hasOfflineAlignment,
-      updatedAt: DateTime.now().millisecondsSinceEpoch,
-    );
-
-    if (existingIdx >= 0) {
-      _library[existingIdx] = record;
-    } else {
-      _library.insert(0, record);
-    }
-    _library.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    await _saveLibrary();
-    if (mounted) setState(() {});
+  Future<void> _loadApiKeys() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('gemini_api_keys') ?? '';
+    if (!mounted) return;
+    setState(() {
+      _apiKeys = raw
+          .split('\n')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    });
   }
 
-  // ---------- Offline Model ----------
+  Future<void> _saveApiKeys(String raw) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('gemini_api_keys', raw);
+    await _loadApiKeys();
+  }
+
   Future<Directory> _getModelDir() async {
     final doc = await getApplicationDocumentsDirectory();
     return Directory('${doc.path}/$_whisperFolderName');
@@ -491,849 +510,162 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _loadApiKeys() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString('gemini_api_keys') ?? '';
-    setState(() {
-      _apiKeys = raw
-          .split('\n')
-          .map((e) => e.trim())
-          .where((e) => e.isNotEmpty)
-          .toList();
-    });
+  String _folderNameById(String? id) {
+    if (id == null) return 'Tanpa Folder';
+    final match = _folders.where((f) => f.id == id);
+    return match.isEmpty ? 'Tanpa Folder' : match.first.name;
   }
 
-  Future<void> _saveApiKeys(String raw) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('gemini_api_keys', raw);
-    await _loadApiKeys();
+  void _showSnack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  // ---------- Video Player ----------
-  void _onVideoTick() {
-    final controller = _videoController;
-    if (controller == null || !controller.value.isInitialized) return;
-    final pos = controller.value.position.inMilliseconds / 1000.0;
-    final dur = controller.value.duration.inMilliseconds / 1000.0;
-    if ((pos - _currentPosition).abs() < 0.08 && dur == _videoDuration) return;
-
-    int foundSeg = -1;
-    int foundKotoba = -1;
-
-    for (int i = 0; i < _segments.length; i++) {
-      final seg = _segments[i];
-      if (pos >= seg.start && pos <= seg.end) {
-        foundSeg = i;
-        for (int j = 0; j < seg.kotoba.length; j++) {
-          final k = seg.kotoba[j];
-          if (pos >= k.start && pos <= k.end) {
-            foundKotoba = j;
-            break;
-          }
-        }
-        break;
-      }
-    }
-
-    final segChanged = foundSeg != _activeIndex;
-    final kotobaChanged = foundKotoba != _activeKotobaIndex;
-
-    if (mounted) {
-      setState(() {
-        _currentPosition = pos;
-        _videoDuration = dur;
-        if (!_isDraggingSlider) {
-          _sliderValue = dur > 0 ? pos.clamp(0.0, dur) : 0.0;
-        }
-        _activeIndex = foundSeg;
-        _activeKotobaIndex = foundKotoba;
-      });
-    }
-
-    if (segChanged && _autoScroll && foundSeg >= 0) {
-      _scrollToSegment(foundSeg);
-    }
-    if (kotobaChanged) {}
-  }
-
-  void _cycleSpeed() {
-    final controller = _videoController;
-    if (controller == null || !controller.value.isInitialized) return;
-    final nextIdx =
-        (_speedOptions.indexOf(_playbackSpeed) + 1) % _speedOptions.length;
-    final nextSpeed = _speedOptions[nextIdx];
-    controller.setPlaybackSpeed(nextSpeed);
-    setState(() {
-      _playbackSpeed = nextSpeed;
-    });
-  }
-
-  void _seekRelative(double seconds) {
-    final controller = _videoController;
-    if (controller == null || !controller.value.isInitialized) return;
-    final target = (_currentPosition + seconds).clamp(0.0, _videoDuration);
-    controller.seekTo(Duration(milliseconds: (target * 1000).round()));
-  }
-
-  void _scrollToSegment(int index) {
-    final key = _itemKeys[index];
-    if (key == null) return;
-    final ctx = key.currentContext;
-    if (ctx == null) return;
-    Scrollable.ensureVisible(
-      ctx,
-      duration: const Duration(milliseconds: 280),
-      curve: Curves.easeOutCubic,
-      alignment: 0.2,
+  Future<void> _openNewVideoProject() async {
+    final result = await FilePicker.platform.pickFiles(type: FileType.video);
+    if (result == null || result.files.single.path == null) return;
+    if (!mounted) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PlayerPage(
+          initialVideoFile: File(result.files.single.path!),
+          initialVideoName: result.files.single.name,
+          initialFolderId: _tabIndex == 1 ? _selectedFolderId : null,
+        ),
+      ),
     );
+    await _loadAllData();
   }
 
-  String _cacheFileNameFor(String videoPath) {
-    final safeName = videoPath.hashCode.abs().toString();
-    return 'sub_v2_$safeName.json';
-  }
-
-  Future<File> _getCacheFile(String videoPath) async {
-    final dir = await getApplicationDocumentsDirectory();
-    return File('${dir.path}/${_cacheFileNameFor(videoPath)}');
-  }
-
-  Future<void> _saveCache(
-    String videoPath,
-    String videoName,
-    List<SubtitleSegment> segments, {
-    required bool isComplete,
-    required bool hasOfflineAlignment,
-  }) async {
-    try {
-      final cacheFile = await _getCacheFile(videoPath);
-      await cacheFile.writeAsString(
-        jsonEncode(segments.map((e) => e.toJson()).toList()),
-      );
-      await _upsertVideoRecord(
-        videoPath: videoPath,
-        videoName: videoName,
-        cacheFileName: _cacheFileNameFor(videoPath),
-        segmentCount: segments.length,
-        durationSec: _videoDuration,
-        isComplete: isComplete,
-        hasOfflineAlignment: hasOfflineAlignment,
-      );
-    } catch (_) {}
-  }
-
-  Future<void> _openVideoFile(File file, String displayName) async {
+  Future<void> _openExistingRecord(TranslatedVideoRecord rec) async {
+    final file = File(rec.videoPath);
     if (!await file.exists()) {
       _showSnack('File video asli sudah dipindah atau dihapus dari HP.');
       return;
     }
-
-    _videoController?.removeListener(_onVideoTick);
-    await _videoController?.dispose();
-
-    final controller = VideoPlayerController.file(file);
-    await controller.initialize();
-    await controller.setPlaybackSpeed(_playbackSpeed);
-    controller.addListener(_onVideoTick);
-
-    setState(() {
-      _selectedVideo = file;
-      _videoName = displayName;
-      _videoController = controller;
-      _videoDuration = controller.value.duration.inMilliseconds / 1000.0;
-      _currentPosition = 0.0;
-      _sliderValue = 0.0;
-      _segments = [];
-      _itemKeys.clear();
-      _activeIndex = -1;
-      _activeKotobaIndex = -1;
-      _statusText = 'Video dimuat: $displayName';
-    });
-
-    final cacheFile = await _getCacheFile(file.path);
-    if (await cacheFile.exists()) {
-      try {
-        final raw = await cacheFile.readAsString();
-        final decoded = jsonDecode(raw) as List<dynamic>;
-        final loaded = decoded
-            .map((e) => SubtitleSegment.fromJson(e as Map<String, dynamic>, 0))
-            .toList();
-        _itemKeys.clear();
-        for (int i = 0; i < loaded.length; i++) {
-          _itemKeys[i] = GlobalKey();
-        }
-        setState(() {
-          _segments = loaded;
-          _statusText = 'Dimuat dari cache lokal (${loaded.length} kalimat).';
-        });
-      } catch (_) {}
-    }
-  }
-
-  Future<void> _pickVideo() async {
-    final result = await FilePicker.platform.pickFiles(type: FileType.video);
-    if (result == null || result.files.single.path == null) return;
-    await _openVideoFile(
-      File(result.files.single.path!),
-      result.files.single.name,
-    );
-  }
-
-  // ---------- Proses Translasi & Alignment ----------
-  Future<double> _getMediaDurationSeconds(String path) async {
-    final session = await FFprobeKit.getMediaInformation(path);
-    final info = session.getMediaInformation();
-    final durationStr = info?.getDuration();
-    if (durationStr != null) {
-      return double.tryParse(durationStr) ?? 0.0;
-    }
-    return 0.0;
-  }
-
-  Future<void> _runOfflineAlignmentIfReady(
-    List<SubtitleSegment> segments,
-    String fullAudioPath,
-    Directory tempDir,
-  ) async {
-    if (!_modelReady || segments.isEmpty) return;
-
-    setState(() {
-      _statusText = 'Menjalankan Offline Word Alignment (Sherpa-ONNX)...';
-    });
-
-    final dir = await _getModelDir();
-    final config = sherpa_onnx.OfflineRecognizerConfig(
-      model: sherpa_onnx.OfflineModelConfig(
-        whisper: sherpa_onnx.OfflineWhisperModelConfig(
-          encoder: '${dir.path}/tiny-encoder.int8.onnx',
-          decoder: '${dir.path}/tiny-decoder.int8.onnx',
-          language: 'ja',
-          task: 'transcribe',
-        ),
-        tokens: '${dir.path}/tiny-tokens.txt',
-        numThreads: 2,
-        provider: 'cpu',
-      ),
-    );
-
-    final recognizer = sherpa_onnx.OfflineRecognizer(config);
-
-    try {
-      for (int i = 0; i < segments.length; i++) {
-        final seg = segments[i];
-        if (seg.kotoba.isEmpty) continue;
-        final dur = (seg.end - seg.start).clamp(0.3, 30.0);
-        final wavPath = '${tempDir.path}/align_$i.wav';
-        final wavFile = File(wavPath);
-        if (await wavFile.exists()) await wavFile.delete();
-
-        final cmd =
-            '-y -ss ${seg.start} -t $dur -i "$fullAudioPath" -ar 16000 -ac 1 -c:a pcm_s16le "$wavPath"';
-        final session = await FFmpegKit.execute(cmd);
-        final rc = await session.getReturnCode();
-        if (!ReturnCode.isSuccess(rc) || !await wavFile.exists()) continue;
-
-        final waveData = sherpa_onnx.readWave(wavPath);
-        final stream = recognizer.createStream();
-        stream.acceptWaveform(
-          samples: waveData.samples,
-          sampleRate: waveData.sampleRate,
-        );
-        recognizer.decode(stream);
-        final result = recognizer.getResult(stream);
-        stream.free();
-
-        if (result.timestamps.isNotEmpty) {
-          final ts = result.timestamps;
-          final int nKotoba = seg.kotoba.length;
-          for (int k = 0; k < nKotoba; k++) {
-            final startIdx =
-                (k * ts.length / nKotoba).floor().clamp(0, ts.length - 1);
-            seg.kotoba[k].start = seg.start + ts[startIdx];
-            final double nextStart = (k + 1 < nKotoba)
-                ? seg.start +
-                    ts[(((k + 1) * ts.length / nKotoba).floor())
-                        .clamp(0, ts.length - 1)]
-                : seg.end;
-            seg.kotoba[k].end =
-                nextStart.clamp(seg.kotoba[k].start + 0.05, seg.end);
-          }
-        }
-
-        if (await wavFile.exists()) await wavFile.delete();
-
-        if (i % 5 == 0 && mounted) {
-          setState(() {
-            _statusText =
-                'Offline Alignment kalimat ${i + 1} / ${segments.length}...';
-          });
-        }
-      }
-    } finally {
-      recognizer.free();
-    }
-  }
-
-  Future<void> _processVideo() async {
-    if (_selectedVideo == null) {
-      _showSnack('Pilih video terlebih dahulu.');
-      return;
-    }
-    if (_apiKeys.isEmpty) {
-      _showSnack('Masukkan minimal 1 API Key Gemini di menu Pengaturan.');
-      _openSettingsDialog();
-      return;
-    }
-
-    setState(() {
-      _isProcessing = true;
-      _progress = 0.0;
-      _segments = [];
-      _itemKeys.clear();
-      _statusText = 'Membaca durasi video...';
-    });
-
-    final tempDir = await getTemporaryDirectory();
-    final fullAudioPath = '${tempDir.path}/extracted_audio.mp3';
-
-    try {
-      final duration = await _getMediaDurationSeconds(_selectedVideo!.path);
-      if (duration <= 0) {
-        throw Exception('Gagal membaca durasi video.');
-      }
-
-      setState(() {
-        _statusText = 'Mengekstrak audio ringan dari video...';
-      });
-
-      final extractFile = File(fullAudioPath);
-      if (await extractFile.exists()) await extractFile.delete();
-
-      final extractCmd =
-          '-y -i "${_selectedVideo!.path}" -vn -ac 1 -ar 16000 -b:a 48k "$fullAudioPath"';
-      final extractSession = await FFmpegKit.execute(extractCmd);
-      final extractRc = await extractSession.getReturnCode();
-      if (!ReturnCode.isSuccess(extractRc)) {
-        throw Exception('Gagal mengekstrak audio dari video.');
-      }
-
-      final int totalChunks = (duration / _chunkSeconds).ceil();
-      final List<SubtitleSegment> allSegments = [];
-      String carryOverContext = '';
-
-      for (int i = 0; i < totalChunks; i++) {
-        final double startSec = (i * _chunkSeconds).toDouble();
-        final double chunkLen =
-            (startSec + _chunkSeconds + _overlapSeconds > duration)
-                ? (duration - startSec)
-                : (_chunkSeconds + _overlapSeconds).toDouble();
-
-        setState(() {
-          _statusText =
-              'Memproses potongan ${i + 1} / $totalChunks (${_fmtTime(startSec)} - ${_fmtTime(startSec + chunkLen)})...';
-          _progress = i / totalChunks;
-        });
-
-        final chunkPath = '${tempDir.path}/chunk_$i.mp3';
-        final chunkFile = File(chunkPath);
-        if (await chunkFile.exists()) await chunkFile.delete();
-
-        final cutCmd =
-            '-y -ss $startSec -t $chunkLen -i "$fullAudioPath" -c copy "$chunkPath"';
-        final cutSession = await FFmpegKit.execute(cutCmd);
-        final cutRc = await cutSession.getReturnCode();
-        if (!ReturnCode.isSuccess(cutRc)) {
-          throw Exception('Gagal memotong audio bagian ${i + 1}.');
-        }
-
-        final audioBytes = await chunkFile.readAsBytes();
-        final base64Audio = base64Encode(audioBytes);
-
-        final chunkSegments = await _sendToGeminiWithRotation(
-          base64Audio: base64Audio,
-          offsetSec: startSec,
-          carryOverContext: carryOverContext,
-          chunkIndex: i + 1,
-          totalChunks: totalChunks,
-        );
-
-        for (final seg in chunkSegments) {
-          final bool isDuplicate = allSegments.any((existing) =>
-              (existing.start - seg.start).abs() < 1.2 &&
-              existing.japanese == seg.japanese);
-          if (!isDuplicate && seg.japanese.trim().isNotEmpty) {
-            allSegments.add(seg);
-          }
-        }
-
-        allSegments.sort((a, b) => a.start.compareTo(b.start));
-
-        if (allSegments.isNotEmpty) {
-          final lastThree = allSegments.length >= 3
-              ? allSegments.sublist(allSegments.length - 3)
-              : allSegments;
-          carryOverContext = lastThree
-              .map((s) => '${s.japanese} => ${s.translation}')
-              .join('\n');
-        }
-
-        if (await chunkFile.exists()) await chunkFile.delete();
-
-        // SIMPAN CACHE BERTAHAP + MASUKKAN KE FOLDER VIDEO TERJEMAHAN
-        await _saveCache(
-          _selectedVideo!.path,
-          _videoName,
-          allSegments,
-          isComplete: false,
-          hasOfflineAlignment: false,
-        );
-
-        _itemKeys.clear();
-        for (int idx = 0; idx < allSegments.length; idx++) {
-          _itemKeys[idx] = GlobalKey();
-        }
-
-        setState(() {
-          _segments = List.from(allSegments);
-          _progress = (i + 1) / totalChunks;
-        });
-
-        if (i < totalChunks - 1) {
-          await Future.delayed(const Duration(seconds: 2));
-        }
-      }
-
-      await _runOfflineAlignmentIfReady(allSegments, fullAudioPath, tempDir);
-      await _saveCache(
-        _selectedVideo!.path,
-        _videoName,
-        allSegments,
-        isComplete: true,
-        hasOfflineAlignment: _modelReady,
-      );
-
-      if (await extractFile.exists()) await extractFile.delete();
-
-      setState(() {
-        _segments = List.from(allSegments);
-        _statusText = _modelReady
-            ? 'Selesai! ${_segments.length} kalimat + Offline Alignment tersimpan di Folder.'
-            : 'Selesai! ${_segments.length} kalimat tersimpan di Folder.';
-        _progress = 1.0;
-      });
-    } catch (e) {
-      setState(() {
-        _statusText =
-            'Terhenti (${_segments.length} kalimat sudah tersimpan di Folder): $e';
-      });
-      _showSnack('Error: $e');
-    } finally {
-      setState(() {
-        _isProcessing = false;
-      });
-    }
-  }
-
-  Future<List<SubtitleSegment>> _sendToGeminiWithRotation({
-    required String base64Audio,
-    required double offsetSec,
-    required String carryOverContext,
-    required int chunkIndex,
-    required int totalChunks,
-  }) async {
-    int keyAttempts = 0;
-    while (keyAttempts < _apiKeys.length) {
-      final apiKey = _apiKeys[_currentKeyIndex % _apiKeys.length];
-      final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$_modelName:generateContent?key=$apiKey',
-      );
-
-      final contextNote = carryOverContext.isEmpty
-          ? ''
-          : '\nKonteks 3 kalimat terakhir dari bagian sebelumnya (jangan diulang, gunakan hanya agar subjek dan arti tetap konsisten):\n$carryOverContext\n';
-
-      final prompt = '''
-Transkrip semua dialog bahasa Jepang dari audio anime/video ini secara akurat.
-Abaikan musik latar (BGM) dan efek suara. Pisahkan ucapan antar karakter menjadi item terpisah.
-$contextNote
-Kembalikan HANYA JSON array valid tanpa markdown/penjelasan tambahan dengan format persis:
-[
-  {
-    "start": 0.0,
-    "end": 3.5,
-    "japanese": "言われたくない！",
-    "reading": "いわれたくない！",
-    "romaji": "iwaretakunai!",
-    "translation": "Aku tidak mau dibilang begitu!",
-    "kotoba": [
-      {
-        "surface": "言われたくない",
-        "reading": "いわれたくない",
-        "romaji": "iwaretakunai",
-        "meaning": "tidak mau dikatakan / dibilang"
-      }
-    ]
-  }
-]
-Aturan:
-- "start" dan "end" adalah detik relatif mulai dari awal potongan audio ini.
-- "reading" harus berupa Hiragana atau Katakana sesuai bacaan aslinya.
-- Pecah "kotoba" berurutan sesuai ucapan asli beserta arti bahasa Indonesia yang natural.
-''';
-
-      final body = jsonEncode({
-        'contents': [
-          {
-            'parts': [
-              {'text': prompt},
-              {
-                'inline_data': {
-                  'mime_type': 'audio/mp3',
-                  'data': base64Audio,
-                }
-              }
-            ]
-          }
-        ],
-        'generationConfig': {
-          'temperature': 0.2,
-          'response_mime_type': 'application/json',
-        }
-      });
-
-      const List<int> retryDelaysSec = [5, 8, 12];
-      http.Response? response;
-
-      for (int attempt = 0; attempt <= retryDelaysSec.length; attempt++) {
-        response = await http.post(
-          uri,
-          headers: {'Content-Type': 'application/json'},
-          body: body,
-        );
-
-        final isServerBusy = response.statusCode == 503 ||
-            response.statusCode == 500 ||
-            response.statusCode == 502 ||
-            response.statusCode == 504;
-
-        if (!isServerBusy) break;
-
-        if (attempt < retryDelaysSec.length) {
-          final waitSec = retryDelaysSec[attempt];
-          if (mounted) {
-            setState(() {
-              _statusText =
-                  'Server Gemini sibuk (${response!.statusCode}) di bagian $chunkIndex/$totalChunks. Coba ulang ${attempt + 1}/${retryDelaysSec.length} dalam $waitSec detik...';
-            });
-          }
-          await Future.delayed(Duration(seconds: waitSec));
-        }
-      }
-
-      if (response == null) {
-        throw Exception('Tidak mendapat respons dari server Gemini.');
-      }
-
-      if (response.statusCode == 429) {
-        _currentKeyIndex = (_currentKeyIndex + 1) % _apiKeys.length;
-        keyAttempts++;
-        continue;
-      }
-
-      if (response.statusCode != 200) {
-        throw Exception('Gemini API (${response.statusCode}): ${response.body}');
-      }
-
-      final jsonResp = jsonDecode(response.body) as Map<String, dynamic>;
-      final candidates = jsonResp['candidates'] as List<dynamic>?;
-      if (candidates == null || candidates.isEmpty) return [];
-
-      final text = candidates[0]['content']['parts'][0]['text'] as String;
-      final cleaned = text
-          .replaceAll(RegExp(r'^```json\s*'), '')
-          .replaceAll(RegExp(r'\s*```$'), '')
-          .trim();
-
-      final list = jsonDecode(cleaned) as List<dynamic>;
-      return list
-          .map((e) =>
-              SubtitleSegment.fromJson(e as Map<String, dynamic>, offsetSec))
-          .toList();
-    }
-
-    throw Exception('Semua API Key Gemini sedang terkena limit (429).');
-  }
-
-  // ---------- Dialog Folder Projek & Video Terjemahan ----------
-  Future<void> _openLibrarySheet() async {
-    await _loadLibraryAndFolders();
     if (!mounted) return;
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xFF151B12),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (ctx) => DefaultTabController(
-        length: 2,
-        child: DraggableScrollableSheet(
-          initialChildSize: 0.78,
-          minChildSize: 0.45,
-          maxChildSize: 0.95,
-          expand: false,
-          builder: (ctx, scrollCtrl) => StatefulBuilder(
-            builder: (ctx, setSheetState) {
-              final visibleVideos = _activeFolderId == null
-                  ? _library
-                  : _library
-                      .where((v) => v.folderId == _activeFolderId)
-                      .toList();
-
-              String folderNameById(String? id) {
-                if (id == null) return 'Tanpa Folder';
-                final f = _folders.where((e) => e.id == id);
-                return f.isEmpty ? 'Tanpa Folder' : f.first.name;
-              }
-
-              return Column(
-                children: [
-                  const SizedBox(height: 10),
-                  Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: Colors.white24,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  const TabBar(
-                    indicatorColor: Color(0xFF8BC34A),
-                    labelColor: Color(0xFFB2FF59),
-                    unselectedLabelColor: Colors.white54,
-                    tabs: [
-                      Tab(icon: Icon(Icons.video_library), text: 'Video Terjemahan'),
-                      Tab(icon: Icon(Icons.folder), text: 'Folder Projek'),
-                    ],
-                  ),
-                  Expanded(
-                    child: TabBarView(
-                      children: [
-                        // TAB 1: Daftar Video yang Sudah Diterjemahkan
-                        Column(
-                          children: [
-                            if (_activeFolderId != null)
-                              Container(
-                                color: Colors.black26,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 6,
-                                ),
-                                child: Row(
-                                  children: [
-                                    const Icon(Icons.filter_list,
-                                        size: 16, color: Color(0xFF8BC34A)),
-                                    const SizedBox(width: 6),
-                                    Expanded(
-                                      child: Text(
-                                        'Filter: ${folderNameById(_activeFolderId)}',
-                                        style: const TextStyle(fontSize: 12),
-                                      ),
-                                    ),
-                                    TextButton(
-                                      onPressed: () {
-                                        setState(() => _activeFolderId = null);
-                                        setSheetState(() {});
-                                      },
-                                      child: const Text('Semua'),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            Expanded(
-                              child: visibleVideos.isEmpty
-                                  ? const Center(
-                                      child: Text(
-                                        'Belum ada video yang diterjemahkan.',
-                                        style: TextStyle(color: Colors.white38),
-                                      ),
-                                    )
-                                  : ListView.builder(
-                                      controller: scrollCtrl,
-                                      itemCount: visibleVideos.length,
-                                      itemBuilder: (ctx, i) {
-                                        final rec = visibleVideos[i];
-                                        return ListTile(
-                                          leading: Icon(
-                                            rec.isComplete
-                                                ? Icons.check_circle
-                                                : Icons.timelapse,
-                                            color: rec.isComplete
-                                                ? const Color(0xFF8BC34A)
-                                                : Colors.amberAccent,
-                                          ),
-                                          title: Text(
-                                            rec.videoName,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                          subtitle: Text(
-                                            '${rec.segmentCount} kalimat • ${_fmtTime(rec.durationSec)} • ${folderNameById(rec.folderId)}',
-                                            style: const TextStyle(
-                                              fontSize: 11,
-                                              color: Colors.white54,
-                                            ),
-                                          ),
-                                          onTap: () async {
-                                            Navigator.pop(ctx);
-                                            await _openVideoFile(
-                                              File(rec.videoPath),
-                                              rec.videoName,
-                                            );
-                                          },
-                                          trailing: PopupMenuButton<String>(
-                                            onSelected: (val) async {
-                                              if (val == 'move') {
-                                                await _showMoveToFolderDialog(
-                                                  rec,
-                                                  () => setSheetState(() {}),
-                                                );
-                                              } else if (val == 'delete') {
-                                                final doc =
-                                                    await getApplicationDocumentsDirectory();
-                                                final f = File(
-                                                    '${doc.path}/${rec.cacheFileName}');
-                                                if (await f.exists()) {
-                                                  await f.delete();
-                                                }
-                                                _library.removeWhere((e) =>
-                                                    e.videoPath ==
-                                                    rec.videoPath);
-                                                await _saveLibrary();
-                                                setState(() {});
-                                                setSheetState(() {});
-                                              }
-                                            },
-                                            itemBuilder: (ctx) => const [
-                                              PopupMenuItem(
-                                                value: 'move',
-                                                child: Text(
-                                                    'Pindah ke Folder Projek'),
-                                              ),
-                                              PopupMenuItem(
-                                                value: 'delete',
-                                                child: Text(
-                                                  'Hapus Riwayat & Cache',
-                                                  style: TextStyle(
-                                                      color: Colors.redAccent),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        );
-                                      },
-                                    ),
-                            ),
-                          ],
-                        ),
-
-                        // TAB 2: Folder Projek
-                        Column(
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.all(10),
-                              child: SizedBox(
-                                width: double.infinity,
-                                child: ElevatedButton.icon(
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: const Color(0xFF556B2F),
-                                    foregroundColor: Colors.white,
-                                  ),
-                                  icon: const Icon(Icons.create_new_folder),
-                                  label: const Text('Buat Folder Projek Baru'),
-                                  onPressed: () async {
-                                    await _showCreateFolderDialog(
-                                      () => setSheetState(() {}),
-                                    );
-                                  },
-                                ),
-                              ),
-                            ),
-                            Expanded(
-                              child: _folders.isEmpty
-                                  ? const Center(
-                                      child: Text(
-                                        'Belum ada folder projek.',
-                                        style: TextStyle(color: Colors.white38),
-                                      ),
-                                    )
-                                  : ListView.builder(
-                                      itemCount: _folders.length,
-                                      itemBuilder: (ctx, i) {
-                                        final folder = _folders[i];
-                                        final count = _library
-                                            .where(
-                                                (v) => v.folderId == folder.id)
-                                            .length;
-                                        return ListTile(
-                                          leading: const Icon(
-                                            Icons.folder,
-                                            color: Colors.amberAccent,
-                                          ),
-                                          title: Text(folder.name),
-                                          subtitle: Text('$count video'),
-                                          onTap: () {
-                                            setState(() =>
-                                                _activeFolderId = folder.id);
-                                            setSheetState(() {});
-                                            DefaultTabController.of(ctx)
-                                                .animateTo(0);
-                                          },
-                                          trailing: IconButton(
-                                            icon: const Icon(
-                                              Icons.delete_outline,
-                                              color: Colors.redAccent,
-                                            ),
-                                            onPressed: () async {
-                                              _library = _library
-                                                  .map((v) =>
-                                                      v.folderId == folder.id
-                                                          ? v.copyWith(
-                                                              clearFolder: true)
-                                                          : v)
-                                                  .toList();
-                                              _folders.removeAt(i);
-                                              if (_activeFolderId ==
-                                                  folder.id) {
-                                                _activeFolderId = null;
-                                              }
-                                              await _saveFolders();
-                                              await _saveLibrary();
-                                              setState(() {});
-                                              setSheetState(() {});
-                                            },
-                                          ),
-                                        );
-                                      },
-                                    ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              );
-            },
-          ),
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PlayerPage(
+          initialVideoFile: file,
+          initialVideoName: rec.videoName,
+          initialFolderId: rec.folderId,
         ),
+      ),
+    );
+    await _loadAllData();
+  }
+
+  void _toggleSelect(String videoPath) {
+    setState(() {
+      if (_selectedPaths.contains(videoPath)) {
+        _selectedPaths.remove(videoPath);
+      } else {
+        _selectedPaths.add(videoPath);
+      }
+    });
+  }
+
+  void _clearSelection() {
+    setState(() => _selectedPaths.clear());
+  }
+
+  Future<void> _movePathsToFolder(Set<String> paths) async {
+    await showDialog(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text('Pindahkan ${paths.length} video ke...'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () async {
+              _library = _library
+                  .map((r) => paths.contains(r.videoPath)
+                      ? r.copyWith(clearFolder: true)
+                      : r)
+                  .toList();
+              await _saveLibrary();
+              if (mounted) setState(() => _selectedPaths.clear());
+              if (ctx.mounted) Navigator.pop(ctx);
+              _showSnack('Dipindahkan ke Tanpa Folder.');
+            },
+            child: const Row(
+              children: [
+                Icon(Icons.folder_off_outlined, size: 18),
+                SizedBox(width: 8),
+                Text('Tanpa Folder'),
+              ],
+            ),
+          ),
+          ..._folders.map(
+            (f) => SimpleDialogOption(
+              onPressed: () async {
+                _library = _library
+                    .map((r) => paths.contains(r.videoPath)
+                        ? r.copyWith(folderId: f.id)
+                        : r)
+                    .toList();
+                await _saveLibrary();
+                if (mounted) setState(() => _selectedPaths.clear());
+                if (ctx.mounted) Navigator.pop(ctx);
+                _showSnack('Dipindahkan ke "${f.name}".');
+              },
+              child: Row(
+                children: [
+                  const Icon(Icons.folder, color: Colors.amberAccent, size: 18),
+                  const SizedBox(width: 8),
+                  Text(f.name),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Future<void> _showCreateFolderDialog(VoidCallback onDone) async {
+  Future<void> _confirmDeleteVideos(Set<String> paths) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hapus Riwayat & Cache?'),
+        content: Text(
+          'Hapus ${paths.length} video dari riwayat beserta file cache terjemahan JSON-nya?\n\nFile video asli (.mp4) di penyimpanan HP kamu TIDAK akan ikut terhapus.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    final doc = await getApplicationDocumentsDirectory();
+    for (final rec in _library.where((r) => paths.contains(r.videoPath))) {
+      final f = File('${doc.path}/${rec.cacheFileName}');
+      if (await f.exists()) {
+        await f.delete();
+      }
+    }
+    _library.removeWhere((r) => paths.contains(r.videoPath));
+    await _saveLibrary();
+    if (mounted) setState(() => _selectedPaths.clear());
+    _showSnack('${paths.length} video dihapus dari riwayat.');
+  }
+
+  Future<void> _showCreateFolderDialog() async {
     final ctrl = TextEditingController();
     await showDialog(
       context: context,
@@ -1344,7 +676,7 @@ Aturan:
           autofocus: true,
           decoration: const InputDecoration(
             border: OutlineInputBorder(),
-            hintText: 'Contoh: Anime Tsuritama',
+            hintText: 'Contoh: benkyo / Anime Tsuritama',
           ),
         ),
         actions: [
@@ -1364,7 +696,6 @@ Aturan:
               await _saveFolders();
               if (mounted) setState(() {});
               if (ctx.mounted) Navigator.pop(ctx);
-              onDone();
             },
             child: const Text('Buat'),
           ),
@@ -1373,96 +704,82 @@ Aturan:
     );
   }
 
-  Future<void> _showMoveToFolderDialog(
-    TranslatedVideoRecord rec,
-    VoidCallback onDone,
-  ) async {
+  Future<void> _showRenameFolderDialog(ProjectFolder folder) async {
+    final ctrl = TextEditingController(text: folder.name);
     await showDialog(
       context: context,
-      builder: (ctx) => SimpleDialog(
-        title: const Text('Pilih Folder Projek'),
-        children: [
-          SimpleDialogOption(
-            onPressed: () async {
-              final idx =
-                  _library.indexWhere((e) => e.videoPath == rec.videoPath);
-              if (idx >= 0) {
-                _library[idx] = _library[idx].copyWith(clearFolder: true);
-                await _saveLibrary();
-              }
-              if (mounted) setState(() {});
-              if (ctx.mounted) Navigator.pop(ctx);
-              onDone();
-            },
-            child: const Text('Tanpa Folder'),
+      builder: (ctx) => AlertDialog(
+        title: const Text('Ganti Nama Folder'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            border: OutlineInputBorder(),
           ),
-          ..._folders.map(
-            (f) => SimpleDialogOption(
-              onPressed: () async {
-                final idx =
-                    _library.indexWhere((e) => e.videoPath == rec.videoPath);
-                if (idx >= 0) {
-                  _library[idx] = _library[idx].copyWith(folderId: f.id);
-                  await _saveLibrary();
-                }
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final newName = ctrl.text.trim();
+              if (newName.isEmpty) return;
+              final idx = _folders.indexWhere((f) => f.id == folder.id);
+              if (idx >= 0) {
+                _folders[idx] = _folders[idx].copyWith(name: newName);
+                await _saveFolders();
                 if (mounted) setState(() {});
-                if (ctx.mounted) Navigator.pop(ctx);
-                onDone();
-              },
-              child: Row(
-                children: [
-                  const Icon(Icons.folder, color: Colors.amberAccent, size: 18),
-                  const SizedBox(width: 8),
-                  Text(f.name),
-                ],
-              ),
-            ),
+              }
+              if (ctx.mounted) Navigator.pop(ctx);
+              _showSnack('Nama folder diubah ke "$newName".');
+            },
+            child: const Text('Simpan'),
           ),
         ],
       ),
     );
   }
 
-  void _showKotobaDetail(KotobaItem k) {
-    showModalBottomSheet(
+  Future<void> _confirmDeleteFolder(ProjectFolder folder) async {
+    final confirmed = await showDialog<bool>(
       context: context,
-      backgroundColor: const Color(0xFF1D2419),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              k.reading,
-              style: const TextStyle(fontSize: 15, color: Colors.amberAccent),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              k.surface,
-              style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
-            ),
-            Text(
-              k.romaji,
-              style: const TextStyle(
-                fontSize: 15,
-                fontStyle: FontStyle.italic,
-                color: Colors.lightBlueAccent,
-              ),
-            ),
-            const Divider(height: 20, color: Colors.white24),
-            Text(
-              k.meaning,
-              style: const TextStyle(fontSize: 17, color: Colors.white),
-            ),
-            const SizedBox(height: 8),
-          ],
+      builder: (ctx) => AlertDialog(
+        title: Text('Hapus folder "${folder.name}"?'),
+        content: const Text(
+          'Video yang ada di dalam folder ini TIDAK akan ikut terhapus, hanya dipindahkan ke status "Tanpa Folder".',
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Hapus'),
+          ),
+        ],
       ),
     );
+
+    if (confirmed != true) return;
+
+    _library = _library
+        .map((v) => v.folderId == folder.id ? v.copyWith(clearFolder: true) : v)
+        .toList();
+    _folders.removeWhere((f) => f.id == folder.id);
+    if (_selectedFolderId == folder.id) {
+      _selectedFolderId = null;
+    }
+    await _saveFolders();
+    await _saveLibrary();
+    if (mounted) setState(() {});
+    _showSnack('Folder "${folder.name}" dihapus.');
   }
 
   void _openSettingsDialog() {
@@ -1553,16 +870,1297 @@ Aturan:
     );
   }
 
+  Widget _buildVideoCard(TranslatedVideoRecord rec) {
+    final isSelected = _selectedPaths.contains(rec.videoPath);
+    return Card(
+      color: isSelected ? const Color(0xFF2B3B21) : const Color(0xFF1A2016),
+      margin: const EdgeInsets.only(bottom: 10),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: isSelected ? const Color(0xFF8BC34A) : Colors.white10,
+          width: isSelected ? 1.5 : 1.0,
+        ),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () {
+          if (_isSelecting) {
+            _toggleSelect(rec.videoPath);
+          } else {
+            _openExistingRecord(rec);
+          }
+        },
+        onLongPress: () => _toggleSelect(rec.videoPath),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              Container(
+                width: 60,
+                height: 60,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF263020),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Center(
+                  child: _isSelecting
+                      ? Icon(
+                          isSelected
+                              ? Icons.check_circle
+                              : Icons.radio_button_unchecked,
+                          color: isSelected
+                              ? const Color(0xFFB2FF59)
+                              : Colors.white54,
+                          size: 28,
+                        )
+                      : Icon(
+                          rec.isComplete ? Icons.play_circle_fill : Icons.timelapse,
+                          color: rec.isComplete
+                              ? const Color(0xFF8BC34A)
+                              : Colors.amberAccent,
+                          size: 32,
+                        ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      fmtDateShort(rec.updatedAt),
+                      style: const TextStyle(fontSize: 11, color: Colors.white54),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      rec.videoName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${rec.segmentCount} kalimat • ${fmtDuration(rec.durationSec)} • ${_folderNameById(rec.folderId)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11, color: Colors.white60),
+                    ),
+                  ],
+                ),
+              ),
+              if (!_isSelecting)
+                PopupMenuButton<String>(
+                  icon: const Icon(Icons.more_vert, color: Colors.white70),
+                  onSelected: (val) async {
+                    if (val == 'move') {
+                      await _movePathsToFolder({rec.videoPath});
+                    } else if (val == 'delete') {
+                      await _confirmDeleteVideos({rec.videoPath});
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'move',
+                      child: Row(
+                        children: [
+                          Icon(Icons.drive_file_move_outlined, size: 18),
+                          SizedBox(width: 8),
+                          Text('Pindah ke Folder'),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'delete',
+                      child: Row(
+                        children: [
+                          Icon(Icons.delete_outline,
+                              size: 18, color: Colors.redAccent),
+                          SizedBox(width: 8),
+                          Text(
+                            'Hapus',
+                            style: TextStyle(color: Colors.redAccent),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBerandaTab() {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 80),
+      children: [
+        Container(
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFF556B2F), Color(0xFF8BC34A)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(18),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFF8BC34A).withOpacity(0.22),
+                blurRadius: 14,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(18),
+              onTap: _openNewVideoProject,
+              child: const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+                child: Column(
+                  children: [
+                    Icon(Icons.add_box_rounded, color: Colors.white, size: 36),
+                    SizedBox(height: 8),
+                    Text(
+                      'Terjemahkan Video Baru',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                    ),
+                    SizedBox(height: 3),
+                    Text(
+                      'Pilih video Jepang/anime dari galeri HP',
+                      style: TextStyle(fontSize: 12, color: Colors.white70),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 20),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1A2016),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: Colors.white10),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                _modelReady ? Icons.verified : Icons.cloud_off,
+                color: _modelReady ? Colors.lightGreenAccent : Colors.amber,
+                size: 18,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _modelReady
+                      ? 'Alignment: Offline (Whisper Tiny siap)'
+                      : 'Alignment: Linear (model offline belum diunduh)',
+                  style: const TextStyle(fontSize: 12, color: Colors.white70),
+                ),
+              ),
+              if (!_modelReady && !_isDownloadingModel)
+                TextButton(
+                  onPressed: _downloadOfflineModel,
+                  child: const Text('Unduh'),
+                ),
+            ],
+          ),
+        ),
+        if (_isDownloadingModel) ...[
+          const SizedBox(height: 6),
+          LinearProgressIndicator(
+            value: _modelDownloadProgress > 0 ? _modelDownloadProgress : null,
+          ),
+        ],
+        const SizedBox(height: 20),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Proyek Terbaru',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            Text(
+              '${_library.length} video',
+              style: const TextStyle(fontSize: 12, color: Colors.white54),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (_library.isEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 20),
+            decoration: BoxDecoration(
+              color: const Color(0xFF171D14),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.white10),
+            ),
+            child: const Column(
+              children: [
+                Icon(Icons.video_library_outlined,
+                    size: 40, color: Colors.white24),
+                SizedBox(height: 10),
+                Text(
+                  'Belum ada riwayat proyek video.\nKetuk "Terjemahkan Video Baru" untuk memulai.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white54, fontSize: 13),
+                ),
+              ],
+            ),
+          )
+        else
+          ..._library.map(_buildVideoCard),
+      ],
+    );
+  }
+
+  Widget _buildFolderProjekTab() {
+    if (_selectedFolderId != null) {
+      final filtered =
+          _library.where((r) => r.folderId == _selectedFolderId).toList();
+      final fName = _folderNameById(_selectedFolderId);
+      return Column(
+        children: [
+          Container(
+            color: const Color(0xFF1A2116),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: Row(
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.arrow_back),
+                  onPressed: () {
+                    setState(() {
+                      _selectedFolderId = null;
+                      _selectedPaths.clear();
+                    });
+                  },
+                ),
+                const Icon(Icons.folder, color: Colors.amberAccent, size: 20),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    fName,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                Text(
+                  '${filtered.length} video',
+                  style: const TextStyle(fontSize: 12, color: Colors.white54),
+                ),
+                const SizedBox(width: 10),
+              ],
+            ),
+          ),
+          Expanded(
+            child: filtered.isEmpty
+                ? const Center(
+                    child: Text(
+                      'Belum ada video di dalam folder ini.\nTekan & tahan video di Beranda untuk memindahkannya ke sini.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white38, fontSize: 13),
+                    ),
+                  )
+                : ListView(
+                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 80),
+                    children: filtered.map(_buildVideoCard).toList(),
+                  ),
+          ),
+        ],
+      );
+    }
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 80),
+      children: [
+        SizedBox(
+          width: double.infinity,
+          child: ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF556B2F),
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+            ),
+            icon: const Icon(Icons.create_new_folder),
+            label: const Text('Buat Folder Projek Baru'),
+            onPressed: _showCreateFolderDialog,
+          ),
+        ),
+        const SizedBox(height: 16),
+        if (_folders.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 40),
+            child: Center(
+              child: Text(
+                'Belum ada folder projek.',
+                style: TextStyle(color: Colors.white38),
+              ),
+            ),
+          )
+        else
+          ..._folders.map((folder) {
+            final count =
+                _library.where((v) => v.folderId == folder.id).length;
+            return Card(
+              color: const Color(0xFF1A2016),
+              margin: const EdgeInsets.only(bottom: 10),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: const BorderSide(color: Colors.white10),
+              ),
+              child: ListTile(
+                leading: const Icon(
+                  Icons.folder,
+                  color: Colors.amberAccent,
+                  size: 32,
+                ),
+                title: Text(
+                  folder.name,
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text(
+                  '$count video',
+                  style: const TextStyle(fontSize: 12, color: Colors.white54),
+                ),
+                onTap: () {
+                  setState(() {
+                    _selectedFolderId = folder.id;
+                  });
+                },
+                trailing: PopupMenuButton<String>(
+                  icon: const Icon(Icons.more_vert, color: Colors.white70),
+                  onSelected: (val) async {
+                    if (val == 'rename') {
+                      await _showRenameFolderDialog(folder);
+                    } else if (val == 'delete') {
+                      await _confirmDeleteFolder(folder);
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'rename',
+                      child: Row(
+                        children: [
+                          Icon(Icons.edit_outlined, size: 18),
+                          SizedBox(width: 8),
+                          Text('Ganti nama folder'),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'delete',
+                      child: Row(
+                        children: [
+                          Icon(Icons.delete_outline,
+                              size: 18, color: Colors.redAccent),
+                          SizedBox(width: 8),
+                          Text(
+                            'Hapus folder',
+                            style: TextStyle(color: Colors.redAccent),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final visibleListForSelectAll = (_tabIndex == 1 && _selectedFolderId != null)
+        ? _library.where((r) => r.folderId == _selectedFolderId).toList()
+        : _library;
+
+    return Scaffold(
+      appBar: _isSelecting
+          ? AppBar(
+              backgroundColor: const Color(0xFF28371E),
+              leading: IconButton(
+                icon: const Icon(Icons.close),
+                onPressed: _clearSelection,
+              ),
+              title: Text(
+                '${_selectedPaths.length} dipilih',
+                style: const TextStyle(fontSize: 16),
+              ),
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.select_all),
+                  tooltip: 'Pilih Semua',
+                  onPressed: () {
+                    setState(() {
+                      if (_selectedPaths.length ==
+                          visibleListForSelectAll.length) {
+                        _selectedPaths.clear();
+                      } else {
+                        _selectedPaths.addAll(
+                          visibleListForSelectAll.map((e) => e.videoPath),
+                        );
+                      }
+                    });
+                  },
+                ),
+                IconButton(
+                  icon: const Icon(Icons.drive_file_move_outlined),
+                  tooltip: 'Pindah ke Folder',
+                  onPressed: () =>
+                      _movePathsToFolder(Set.from(_selectedPaths)),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.delete_outline,
+                      color: Colors.redAccent),
+                  tooltip: 'Hapus',
+                  onPressed: () =>
+                      _confirmDeleteVideos(Set.from(_selectedPaths)),
+                ),
+              ],
+            )
+          : AppBar(
+              backgroundColor: const Color(0xFF1A2116),
+              title: const Text(
+                'JP Video Translator by putra',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                overflow: TextOverflow.ellipsis,
+              ),
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.settings),
+                  tooltip: 'Pengaturan',
+                  onPressed: _openSettingsDialog,
+                ),
+              ],
+            ),
+      body: _tabIndex == 0 ? _buildBerandaTab() : _buildFolderProjekTab(),
+      bottomNavigationBar: NavigationBar(
+        backgroundColor: const Color(0xFF151B12),
+        indicatorColor: const Color(0xFF3E5224),
+        selectedIndex: _tabIndex,
+        onDestinationSelected: (idx) {
+          setState(() {
+            _tabIndex = idx;
+            _selectedPaths.clear();
+            if (idx == 0) _selectedFolderId = null;
+          });
+        },
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home),
+            label: 'Beranda',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.folder_outlined),
+            selectedIcon: Icon(Icons.folder),
+            label: 'Folder Projek',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// =====================================================================
+// HALAMAN PEMUTAR & PENERJEMAH VIDEO (PLAYER PAGE)
+// =====================================================================
+class PlayerPage extends StatefulWidget {
+  final File initialVideoFile;
+  final String initialVideoName;
+  final String? initialFolderId;
+
+  const PlayerPage({
+    super.key,
+    required this.initialVideoFile,
+    required this.initialVideoName,
+    this.initialFolderId,
+  });
+
+  @override
+  State<PlayerPage> createState() => _PlayerPageState();
+}
+
+class _PlayerPageState extends State<PlayerPage> {
+  static const int _chunkSeconds = 180;
+  static const int _overlapSeconds = 15;
+  static const String _modelName = 'gemini-3.5-flash-lite';
+  static const String _whisperFolderName = 'sherpa-onnx-whisper-tiny';
+  static const List<double> _speedOptions = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+
+  VideoPlayerController? _videoController;
+  late File _selectedVideo;
+  late String _videoName;
+
+  double _currentPosition = 0.0;
+  double _videoDuration = 0.0;
+  bool _isDraggingSlider = false;
+  double _sliderValue = 0.0;
+  double _playbackSpeed = 1.0;
+
+  int _activeIndex = -1;
+  int _activeKotobaIndex = -1;
+
+  List<SubtitleSegment> _segments = [];
+  List<String> _apiKeys = [];
+  int _currentKeyIndex = 0;
+
+  bool _isProcessing = false;
+  bool _modelReady = false;
+  bool _showRomaji = true;
+  bool _showReading = true;
+  bool _autoScroll = true;
+  String _statusText = 'Memuat video...';
+  double _progress = 0.0;
+
+  final ScrollController _scrollController = ScrollController();
+  final Map<int, GlobalKey> _itemKeys = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedVideo = widget.initialVideoFile;
+    _videoName = widget.initialVideoName;
+    _loadApiKeys();
+    _checkOfflineModel();
+    _initVideo(_selectedVideo, _videoName);
+  }
+
+  @override
+  void dispose() {
+    // Pastikan layar kembali normal saat keluar dari halaman pemutar
+    WakelockPlus.disable();
+    _videoController?.removeListener(_onVideoTick);
+    _videoController?.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  // ---------- Kontrol Layar Tetap Nyala (Wakelock) ----------
+  void _syncWakelock() {
+    final isPlaying = _videoController?.value.isPlaying ?? false;
+    if (isPlaying || _isProcessing) {
+      WakelockPlus.enable();
+    } else {
+      WakelockPlus.disable();
+    }
+  }
+
+  // ---------- Kontrol Foreground Service (Tetap Jalan di Latar Belakang) ----------
+  Future<void> _startBackgroundService(String initialText) async {
+    try {
+      final perm = await FlutterForegroundTask.checkNotificationPermission();
+      if (perm != NotificationPermission.granted) {
+        await FlutterForegroundTask.requestNotificationPermission();
+      }
+      if (await FlutterForegroundTask.isRunningService) {
+        await FlutterForegroundTask.updateService(
+          notificationTitle: 'JP Video Translator by putra',
+          notificationText: initialText,
+        );
+      } else {
+        await FlutterForegroundTask.startService(
+          serviceId: 256,
+          notificationTitle: 'JP Video Translator by putra',
+          notificationText: initialText,
+          callback: startBgCallback,
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _updateBackgroundService(String text) async {
+    try {
+      if (await FlutterForegroundTask.isRunningService) {
+        await FlutterForegroundTask.updateService(
+          notificationTitle: 'Memproses: $_videoName',
+          notificationText: text,
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _stopBackgroundService() async {
+    try {
+      if (await FlutterForegroundTask.isRunningService) {
+        await FlutterForegroundTask.stopService();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadApiKeys() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('gemini_api_keys') ?? '';
+    if (!mounted) return;
+    setState(() {
+      _apiKeys = raw
+          .split('\n')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    });
+  }
+
+  Future<Directory> _getModelDir() async {
+    final doc = await getApplicationDocumentsDirectory();
+    return Directory('${doc.path}/$_whisperFolderName');
+  }
+
+  Future<void> _checkOfflineModel() async {
+    final dir = await _getModelDir();
+    final encoder = File('${dir.path}/tiny-encoder.int8.onnx');
+    final decoder = File('${dir.path}/tiny-decoder.int8.onnx');
+    final tokens = File('${dir.path}/tiny-tokens.txt');
+    final exists =
+        await encoder.exists() && await decoder.exists() && await tokens.exists();
+    if (!mounted) return;
+    setState(() {
+      _modelReady = exists;
+    });
+  }
+
+  String _cacheFileNameFor(String videoPath) {
+    final safeName = videoPath.hashCode.abs().toString();
+    return 'sub_v2_$safeName.json';
+  }
+
+  Future<File> _getCacheFile(String videoPath) async {
+    final dir = await getApplicationDocumentsDirectory();
+    return File('${dir.path}/${_cacheFileNameFor(videoPath)}');
+  }
+
+  Future<void> _upsertVideoRecord({
+    required String videoPath,
+    required String videoName,
+    required int segmentCount,
+    required double durationSec,
+    required bool isComplete,
+    required bool hasOfflineAlignment,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final rawLibrary = prefs.getString('jp_vt_library') ?? '[]';
+    List<TranslatedVideoRecord> lib = [];
+    try {
+      lib = (jsonDecode(rawLibrary) as List<dynamic>)
+          .map((e) => TranslatedVideoRecord.fromJson(e as Map<String, dynamic>))
+          .toList();
+    } catch (_) {}
+
+    final existingIdx = lib.indexWhere((r) => r.videoPath == videoPath);
+    final String? keptFolderId = existingIdx >= 0
+        ? lib[existingIdx].folderId
+        : widget.initialFolderId;
+
+    final record = TranslatedVideoRecord(
+      videoPath: videoPath,
+      videoName: videoName,
+      cacheFileName: _cacheFileNameFor(videoPath),
+      folderId: keptFolderId,
+      segmentCount: segmentCount,
+      durationSec: durationSec,
+      isComplete: isComplete,
+      hasOfflineAlignment: hasOfflineAlignment,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+
+    if (existingIdx >= 0) {
+      lib[existingIdx] = record;
+    } else {
+      lib.insert(0, record);
+    }
+    lib.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    await prefs.setString(
+      'jp_vt_library',
+      jsonEncode(lib.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  Future<void> _saveCache(
+    String videoPath,
+    String videoName,
+    List<SubtitleSegment> segments, {
+    required bool isComplete,
+    required bool hasOfflineAlignment,
+  }) async {
+    try {
+      final cacheFile = await _getCacheFile(videoPath);
+      await cacheFile.writeAsString(
+        jsonEncode(segments.map((e) => e.toJson()).toList()),
+      );
+      await _upsertVideoRecord(
+        videoPath: videoPath,
+        videoName: videoName,
+        segmentCount: segments.length,
+        durationSec: _videoDuration,
+        isComplete: isComplete,
+        hasOfflineAlignment: hasOfflineAlignment,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _initVideo(File file, String displayName) async {
+    final controller = VideoPlayerController.file(file);
+    await controller.initialize();
+    await controller.setPlaybackSpeed(_playbackSpeed);
+    controller.addListener(_onVideoTick);
+
+    if (!mounted) return;
+    setState(() {
+      _videoController = controller;
+      _videoDuration = controller.value.duration.inMilliseconds / 1000.0;
+      _currentPosition = 0.0;
+      _sliderValue = 0.0;
+      _statusText = 'Video dimuat: $displayName';
+    });
+
+    final cacheFile = await _getCacheFile(file.path);
+    if (await cacheFile.exists()) {
+      try {
+        final raw = await cacheFile.readAsString();
+        final decoded = jsonDecode(raw) as List<dynamic>;
+        final loaded = decoded
+            .map((e) => SubtitleSegment.fromJson(e as Map<String, dynamic>, 0))
+            .toList();
+        _itemKeys.clear();
+        for (int i = 0; i < loaded.length; i++) {
+          _itemKeys[i] = GlobalKey();
+        }
+        if (!mounted) return;
+        setState(() {
+          _segments = loaded;
+          _statusText = 'Dimuat dari cache lokal (${loaded.length} kalimat).';
+        });
+      } catch (_) {}
+    }
+  }
+
+  void _onVideoTick() {
+    final controller = _videoController;
+    if (controller == null || !controller.value.isInitialized) return;
+    _syncWakelock();
+
+    final pos = controller.value.position.inMilliseconds / 1000.0;
+    final dur = controller.value.duration.inMilliseconds / 1000.0;
+    if ((pos - _currentPosition).abs() < 0.08 && dur == _videoDuration) return;
+
+    int foundSeg = -1;
+    int foundKotoba = -1;
+    for (int i = 0; i < _segments.length; i++) {
+      final seg = _segments[i];
+      if (pos >= seg.start && pos <= seg.end) {
+        foundSeg = i;
+        for (int j = 0; j < seg.kotoba.length; j++) {
+          final k = seg.kotoba[j];
+          if (pos >= k.start && pos <= k.end) {
+            foundKotoba = j;
+            break;
+          }
+        }
+        break;
+      }
+    }
+
+    final segChanged = foundSeg != _activeIndex;
+    if (mounted) {
+      setState(() {
+        _currentPosition = pos;
+        _videoDuration = dur;
+        if (!_isDraggingSlider) {
+          _sliderValue = dur > 0 ? pos.clamp(0.0, dur) : 0.0;
+        }
+        _activeIndex = foundSeg;
+        _activeKotobaIndex = foundKotoba;
+      });
+    }
+
+    if (segChanged && _autoScroll && foundSeg >= 0) {
+      _scrollToSegment(foundSeg);
+    }
+  }
+
+  void _cycleSpeed() {
+    final controller = _videoController;
+    if (controller == null || !controller.value.isInitialized) return;
+    final nextIdx =
+        (_speedOptions.indexOf(_playbackSpeed) + 1) % _speedOptions.length;
+    final nextSpeed = _speedOptions[nextIdx];
+    controller.setPlaybackSpeed(nextSpeed);
+    setState(() => _playbackSpeed = nextSpeed);
+  }
+
+  void _seekRelative(double seconds) {
+    final controller = _videoController;
+    if (controller == null || !controller.value.isInitialized) return;
+    final target = (_currentPosition + seconds).clamp(0.0, _videoDuration);
+    controller.seekTo(Duration(milliseconds: (target * 1000).round()));
+  }
+
+  void _scrollToSegment(int index) {
+    final key = _itemKeys[index];
+    if (key == null) return;
+    final ctx = key.currentContext;
+    if (ctx == null) return;
+    Scrollable.ensureVisible(
+      ctx,
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+      alignment: 0.2,
+    );
+  }
+
+  Future<double> _getMediaDurationSeconds(String path) async {
+    final session = await FFprobeKit.getMediaInformation(path);
+    final info = session.getMediaInformation();
+    final durationStr = info?.getDuration();
+    if (durationStr != null) {
+      return double.tryParse(durationStr) ?? 0.0;
+    }
+    return 0.0;
+  }
+
+  Future<void> _runOfflineAlignmentIfReady(
+    List<SubtitleSegment> segments,
+    String fullAudioPath,
+    Directory tempDir,
+  ) async {
+    if (!_modelReady || segments.isEmpty) return;
+    const msg = 'Menjalankan Offline Word Alignment (Sherpa-ONNX)...';
+    if (mounted) {
+      setState(() => _statusText = msg);
+    }
+    await _updateBackgroundService(msg);
+
+    final dir = await _getModelDir();
+    final config = sherpa_onnx.OfflineRecognizerConfig(
+      model: sherpa_onnx.OfflineModelConfig(
+        whisper: sherpa_onnx.OfflineWhisperModelConfig(
+          encoder: '${dir.path}/tiny-encoder.int8.onnx',
+          decoder: '${dir.path}/tiny-decoder.int8.onnx',
+          language: 'ja',
+          task: 'transcribe',
+        ),
+        tokens: '${dir.path}/tiny-tokens.txt',
+        numThreads: 2,
+        provider: 'cpu',
+      ),
+    );
+
+    final recognizer = sherpa_onnx.OfflineRecognizer(config);
+    try {
+      for (int i = 0; i < segments.length; i++) {
+        final seg = segments[i];
+        if (seg.kotoba.isEmpty) continue;
+        final dur = (seg.end - seg.start).clamp(0.3, 30.0);
+        final wavPath = '${tempDir.path}/align_$i.wav';
+        final wavFile = File(wavPath);
+        if (await wavFile.exists()) await wavFile.delete();
+
+        final cmd =
+            '-y -ss ${seg.start} -t $dur -i "$fullAudioPath" -ar 16000 -ac 1 -c:a pcm_s16le "$wavPath"';
+        final session = await FFmpegKit.execute(cmd);
+        final rc = await session.getReturnCode();
+        if (!ReturnCode.isSuccess(rc) || !await wavFile.exists()) continue;
+
+        final waveData = sherpa_onnx.readWave(wavPath);
+        final stream = recognizer.createStream();
+        stream.acceptWaveform(
+          samples: waveData.samples,
+          sampleRate: waveData.sampleRate,
+        );
+        recognizer.decode(stream);
+        final result = recognizer.getResult(stream);
+        stream.free();
+
+        if (result.timestamps.isNotEmpty) {
+          final ts = result.timestamps;
+          final int nKotoba = seg.kotoba.length;
+          for (int k = 0; k < nKotoba; k++) {
+            final startIdx =
+                (k * ts.length / nKotoba).floor().clamp(0, ts.length - 1);
+            seg.kotoba[k].start = seg.start + ts[startIdx];
+            final double nextStart = (k + 1 < nKotoba)
+                ? seg.start +
+                    ts[(((k + 1) * ts.length / nKotoba).floor())
+                        .clamp(0, ts.length - 1)]
+                : seg.end;
+            seg.kotoba[k].end =
+                nextStart.clamp(seg.kotoba[k].start + 0.05, seg.end);
+          }
+        }
+        if (await wavFile.exists()) await wavFile.delete();
+
+        if (i % 5 == 0) {
+          final progressMsg =
+              'Offline Alignment kalimat ${i + 1} / ${segments.length}...';
+          if (mounted) {
+            setState(() => _statusText = progressMsg);
+          }
+          await _updateBackgroundService(progressMsg);
+        }
+      }
+    } finally {
+      recognizer.free();
+    }
+  }
+
+  Future<void> _processVideo() async {
+    if (_apiKeys.isEmpty) {
+      _showSnack('Masukkan minimal 1 API Key Gemini di menu Pengaturan Beranda.');
+      return;
+    }
+
+    setState(() {
+      _isProcessing = true;
+      _progress = 0.0;
+      _segments = [];
+      _itemKeys.clear();
+      _statusText = 'Membaca durasi video...';
+    });
+    _syncWakelock();
+    await _startBackgroundService('Memulai proses terjemahan video...');
+
+    final tempDir = await getTemporaryDirectory();
+    final fullAudioPath = '${tempDir.path}/extracted_audio.mp3';
+
+    try {
+      final duration = await _getMediaDurationSeconds(_selectedVideo.path);
+      if (duration <= 0) throw Exception('Gagal membaca durasi video.');
+
+      if (mounted) {
+        setState(() => _statusText = 'Mengekstrak audio ringan dari video...');
+      }
+      await _updateBackgroundService('Mengekstrak audio dari video...');
+
+      final extractFile = File(fullAudioPath);
+      if (await extractFile.exists()) await extractFile.delete();
+
+      final extractCmd =
+          '-y -i "${_selectedVideo.path}" -vn -ac 1 -ar 16000 -b:a 48k "$fullAudioPath"';
+      final extractSession = await FFmpegKit.execute(extractCmd);
+      final extractRc = await extractSession.getReturnCode();
+      if (!ReturnCode.isSuccess(extractRc)) {
+        throw Exception('Gagal mengekstrak audio dari video.');
+      }
+
+      final int totalChunks = (duration / _chunkSeconds).ceil();
+      final List<SubtitleSegment> allSegments = [];
+      String carryOverContext = '';
+
+      for (int i = 0; i < totalChunks; i++) {
+        final double startSec = (i * _chunkSeconds).toDouble();
+        final double chunkLen =
+            (startSec + _chunkSeconds + _overlapSeconds > duration)
+                ? (duration - startSec)
+                : (_chunkSeconds + _overlapSeconds).toDouble();
+
+        final statusMsg =
+            'Memproses bagian ${i + 1} / $totalChunks (${fmtDuration(startSec)} - ${fmtDuration(startSec + chunkLen)})...';
+        if (mounted) {
+          setState(() {
+            _statusText = statusMsg;
+            _progress = i / totalChunks;
+          });
+        }
+        await _updateBackgroundService(statusMsg);
+
+        final chunkPath = '${tempDir.path}/chunk_$i.mp3';
+        final chunkFile = File(chunkPath);
+        if (await chunkFile.exists()) await chunkFile.delete();
+
+        final cutCmd =
+            '-y -ss $startSec -t $chunkLen -i "$fullAudioPath" -c copy "$chunkPath"';
+        final cutSession = await FFmpegKit.execute(cutCmd);
+        final cutRc = await cutSession.getReturnCode();
+        if (!ReturnCode.isSuccess(cutRc)) {
+          throw Exception('Gagal memotong audio bagian ${i + 1}.');
+        }
+
+        final audioBytes = await chunkFile.readAsBytes();
+        final base64Audio = base64Encode(audioBytes);
+
+        final chunkSegments = await _sendToGeminiWithRotation(
+          base64Audio: base64Audio,
+          offsetSec: startSec,
+          carryOverContext: carryOverContext,
+          chunkIndex: i + 1,
+          totalChunks: totalChunks,
+        );
+
+        for (final seg in chunkSegments) {
+          final bool isDuplicate = allSegments.any((existing) =>
+              (existing.start - seg.start).abs() < 1.2 &&
+              existing.japanese == seg.japanese);
+          if (!isDuplicate && seg.japanese.trim().isNotEmpty) {
+            allSegments.add(seg);
+          }
+        }
+        allSegments.sort((a, b) => a.start.compareTo(b.start));
+
+        if (allSegments.isNotEmpty) {
+          final lastThree = allSegments.length >= 3
+              ? allSegments.sublist(allSegments.length - 3)
+              : allSegments;
+          carryOverContext = lastThree
+              .map((s) => '${s.japanese} => ${s.translation}')
+              .join('\n');
+        }
+
+        if (await chunkFile.exists()) await chunkFile.delete();
+
+        await _saveCache(
+          _selectedVideo.path,
+          _videoName,
+          allSegments,
+          isComplete: false,
+          hasOfflineAlignment: false,
+        );
+
+        _itemKeys.clear();
+        for (int idx = 0; idx < allSegments.length; idx++) {
+          _itemKeys[idx] = GlobalKey();
+        }
+
+        if (mounted) {
+          setState(() {
+            _segments = List.from(allSegments);
+            _progress = (i + 1) / totalChunks;
+          });
+        }
+
+        if (i < totalChunks - 1) {
+          await Future.delayed(const Duration(seconds: 2));
+        }
+      }
+
+      await _runOfflineAlignmentIfReady(allSegments, fullAudioPath, tempDir);
+      await _saveCache(
+        _selectedVideo.path,
+        _videoName,
+        allSegments,
+        isComplete: true,
+        hasOfflineAlignment: _modelReady,
+      );
+
+      if (await extractFile.exists()) await extractFile.delete();
+
+      final doneMsg = _modelReady
+          ? 'Selesai! ${allSegments.length} kalimat + Offline Alignment tersimpan.'
+          : 'Selesai! ${allSegments.length} kalimat tersimpan di riwayat.';
+      if (mounted) {
+        setState(() {
+          _segments = List.from(allSegments);
+          _statusText = doneMsg;
+          _progress = 1.0;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _statusText =
+              'Terhenti (${_segments.length} kalimat sudah tersimpan): $e';
+        });
+        _showSnack('Error: $e');
+      }
+    } finally {
+      await _stopBackgroundService();
+      if (mounted) {
+        setState(() => _isProcessing = false);
+      }
+      _syncWakelock();
+    }
+  }
+
+  Future<List<SubtitleSegment>> _sendToGeminiWithRotation({
+    required String base64Audio,
+    required double offsetSec,
+    required String carryOverContext,
+    required int chunkIndex,
+    required int totalChunks,
+  }) async {
+    int keyAttempts = 0;
+    while (keyAttempts < _apiKeys.length) {
+      final apiKey = _apiKeys[_currentKeyIndex % _apiKeys.length];
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/$_modelName:generateContent?key=$apiKey',
+      );
+
+      final contextNote = carryOverContext.isEmpty
+          ? ''
+          : '\nKonteks 3 kalimat terakhir dari bagian sebelumnya (jangan diulang, gunakan hanya agar subjek dan arti tetap konsisten):\n$carryOverContext\n';
+
+      final prompt = '''
+Transkrip semua dialog bahasa Jepang dari audio anime/video ini secara akurat.
+Abaikan musik latar (BGM) dan efek suara. Pisahkan ucapan antar karakter menjadi item terpisah.
+$contextNote
+Kembalikan HANYA JSON array valid tanpa markdown/penjelasan tambahan dengan format persis:
+[
+  {
+    "start": 0.0,
+    "end": 3.5,
+    "japanese": "言われたくない！",
+    "reading": "いわれたくない！",
+    "romaji": "iwaretakunai!",
+    "translation": "Aku tidak mau dibilang begitu!",
+    "kotoba": [
+      {
+        "surface": "言われたくない",
+        "reading": "いわれたくない",
+        "romaji": "iwaretakunai",
+        "meaning": "tidak mau dikatakan / dibilang"
+      }
+    ]
+  }
+]
+Aturan:
+- "start" dan "end" adalah detik relatif mulai dari awal potongan audio ini.
+- "reading" harus berupa Hiragana atau Katakana sesuai bacaan aslinya.
+- Pecah "kotoba" berurutan sesuai ucapan asli beserta arti bahasa Indonesia yang natural.
+''';
+
+      final body = jsonEncode({
+        'contents': [
+          {
+            'parts': [
+              {'text': prompt},
+              {
+                'inline_data': {
+                  'mime_type': 'audio/mp3',
+                  'data': base64Audio,
+                }
+              }
+            ]
+          }
+        ],
+        'generationConfig': {
+          'temperature': 0.2,
+          'response_mime_type': 'application/json',
+        }
+      });
+
+      const List<int> retryDelaysSec = [5, 8, 12];
+      http.Response? response;
+
+      for (int attempt = 0; attempt <= retryDelaysSec.length; attempt++) {
+        response = await http.post(
+          uri,
+          headers: {'Content-Type': 'application/json'},
+          body: body,
+        );
+
+        final isServerBusy = response.statusCode == 503 ||
+            response.statusCode == 500 ||
+            response.statusCode == 502 ||
+            response.statusCode == 504;
+
+        if (!isServerBusy) break;
+
+        if (attempt < retryDelaysSec.length) {
+          final waitSec = retryDelaysSec[attempt];
+          final retryMsg =
+              'Server sibuk (${response!.statusCode}) bag. $chunkIndex/$totalChunks. Ulang ${attempt + 1}/${retryDelaysSec.length} dlm ${waitSec}d...';
+          if (mounted) {
+            setState(() => _statusText = retryMsg);
+          }
+          await _updateBackgroundService(retryMsg);
+          await Future.delayed(Duration(seconds: waitSec));
+        }
+      }
+
+      if (response == null) {
+        throw Exception('Tidak mendapat respons dari server Gemini.');
+      }
+
+      if (response.statusCode == 429) {
+        _currentKeyIndex = (_currentKeyIndex + 1) % _apiKeys.length;
+        keyAttempts++;
+        continue;
+      }
+
+      if (response.statusCode != 200) {
+        throw Exception('Gemini API (${response.statusCode}): ${response.body}');
+      }
+
+      final jsonResp = jsonDecode(response.body) as Map<String, dynamic>;
+      final candidates = jsonResp['candidates'] as List<dynamic>?;
+      if (candidates == null || candidates.isEmpty) return [];
+
+      final text = candidates[0]['content']['parts'][0]['text'] as String;
+      final cleaned = text
+          .replaceAll(RegExp(r'^```json\s*'), '')
+          .replaceAll(RegExp(r'\s*```$'), '')
+          .trim();
+
+      final list = jsonDecode(cleaned) as List<dynamic>;
+      return list
+          .map((e) =>
+              SubtitleSegment.fromJson(e as Map<String, dynamic>, offsetSec))
+          .toList();
+    }
+
+    throw Exception('Semua API Key Gemini sedang terkena limit (429).');
+  }
+
+  void _showKotobaDetail(KotobaItem k) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF1D2419),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              k.reading,
+              style: const TextStyle(fontSize: 15, color: Colors.amberAccent),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              k.surface,
+              style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
+            ),
+            Text(
+              k.romaji,
+              style: const TextStyle(
+                fontSize: 15,
+                fontStyle: FontStyle.italic,
+                color: Colors.lightBlueAccent,
+              ),
+            ),
+            const Divider(height: 20, color: Colors.white24),
+            Text(
+              k.meaning,
+              style: const TextStyle(fontSize: 17, color: Colors.white),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _showSnack(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-  }
-
-  String _fmtTime(double seconds) {
-    final total = seconds.round().clamp(0, 999999);
-    final m = total ~/ 60;
-    final s = total % 60;
-    return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
   }
 
   @override
@@ -1573,14 +2171,13 @@ Aturan:
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('JP Video Translator'),
         backgroundColor: const Color(0xFF1A2116),
+        title: Text(
+          _videoName,
+          style: const TextStyle(fontSize: 15),
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.folder_copy),
-            tooltip: 'Folder Projek & Video Terjemahan',
-            onPressed: _openLibrarySheet,
-          ),
           IconButton(
             icon: Icon(
               _autoScroll ? Icons.sync : Icons.sync_disabled,
@@ -1588,11 +2185,6 @@ Aturan:
             ),
             tooltip: 'Auto-Scroll',
             onPressed: () => setState(() => _autoScroll = !_autoScroll),
-          ),
-          IconButton(
-            icon: const Icon(Icons.settings),
-            tooltip: 'Pengaturan',
-            onPressed: _openSettingsDialog,
           ),
         ],
       ),
@@ -1606,7 +2198,6 @@ Aturan:
           : null,
       body: Column(
         children: [
-          // Layar Video
           Container(
             color: Colors.black,
             width: double.infinity,
@@ -1619,14 +2210,9 @@ Aturan:
                     ),
                   )
                 : const Center(
-                    child: Text(
-                      'Belum ada video dipilih',
-                      style: TextStyle(color: Colors.white54),
-                    ),
+                    child: CircularProgressIndicator(),
                   ),
           ),
-
-          // Kontrol Video Lengkap (Seekbar + Play/Pause + ±10s + Kecepatan)
           if (hasVideo)
             Container(
               color: const Color(0xFF141911),
@@ -1637,7 +2223,7 @@ Aturan:
                   Row(
                     children: [
                       Text(
-                        _fmtTime(_sliderValue),
+                        fmtDuration(_sliderValue),
                         style: const TextStyle(fontSize: 11, color: Colors.white70),
                       ),
                       Expanded(
@@ -1676,7 +2262,7 @@ Aturan:
                         ),
                       ),
                       Text(
-                        '-${_fmtTime(remaining)}',
+                        '-${fmtDuration(remaining)}',
                         style: const TextStyle(fontSize: 11, color: Colors.white70),
                       ),
                     ],
@@ -1722,6 +2308,7 @@ Aturan:
                                 ? controller.pause()
                                 : controller.play();
                           });
+                          _syncWakelock();
                         },
                       ),
                       IconButton(
@@ -1735,39 +2322,8 @@ Aturan:
                 ],
               ),
             ),
-
-          // Tombol Kontrol Utama
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            child: Row(
-              children: [
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: _isProcessing ? null : _pickVideo,
-                    icon: const Icon(Icons.video_library, size: 18),
-                    label: const Text('Pilih Video'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: _isProcessing ? null : _processVideo,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF556B2F),
-                      foregroundColor: Colors.white,
-                    ),
-                    icon: const Icon(Icons.translate, size: 18),
-                    label: const Text('Terjemahkan'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          // Filter Tampilan
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Row(
               children: [
                 FilterChip(
@@ -1781,25 +2337,23 @@ Aturan:
                   selected: _showRomaji,
                   onSelected: (v) => setState(() => _showRomaji = v),
                 ),
-                const SizedBox(width: 6),
-                Chip(
-                  avatar: Icon(
-                    _modelReady ? Icons.verified : Icons.cloud_off,
-                    size: 16,
-                    color: _modelReady ? Colors.lightGreenAccent : Colors.amber,
+                const Spacer(),
+                ElevatedButton.icon(
+                  onPressed: _isProcessing ? null : _processVideo,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF556B2F),
+                    foregroundColor: Colors.white,
                   ),
+                  icon: const Icon(Icons.translate, size: 18),
                   label: Text(
-                    _modelReady ? 'Alignment: Offline' : 'Alignment: Linear',
-                    style: const TextStyle(fontSize: 11),
+                    _segments.isEmpty ? 'Terjemahkan' : 'Terjemah Ulang',
                   ),
                 ),
               ],
             ),
           ),
-
-          // Status & Progress Bar
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1809,32 +2363,25 @@ Aturan:
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
-                if (_isProcessing || _isDownloadingModel) ...[
+                if (_isProcessing) ...[
                   const SizedBox(height: 4),
-                  LinearProgressIndicator(
-                    value: _isDownloadingModel
-                        ? (_modelDownloadProgress > 0
-                            ? _modelDownloadProgress
-                            : null)
-                        : _progress,
-                  ),
+                  LinearProgressIndicator(value: _progress),
                 ],
               ],
             ),
           ),
-
-          // Daftar Kalimat Compact ala Miraa
           Expanded(
             child: _segments.isEmpty
                 ? const Center(
                     child: Text(
-                      'Hasil terjemahan akan muncul di sini.',
-                      style: TextStyle(color: Colors.white38),
+                      'Tekan "Terjemahkan" untuk mulai menerjemahkan video ini.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white38, fontSize: 13),
                     ),
                   )
                 : SingleChildScrollView(
                     controller: _scrollController,
-                    padding: const EdgeInsets.fromLTRB(10, 4, 10, 80),
+                    padding: const EdgeInsets.fromLTRB(10, 6, 10, 80),
                     child: Column(
                       children: List.generate(_segments.length, (index) {
                         final seg = _segments[index];
@@ -1871,7 +2418,7 @@ Aturan:
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  '${_fmtTime(seg.start)} - ${_fmtTime(seg.end)}',
+                                  '${fmtDuration(seg.start)} - ${fmtDuration(seg.end)}',
                                   style: TextStyle(
                                     fontSize: 10,
                                     color: isActive
