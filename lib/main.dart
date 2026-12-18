@@ -128,7 +128,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   static const int _chunkSeconds = 180; // 3 menit per potongan audio
   static const int _overlapSeconds = 15; // 15 detik overlap untuk dialog anime
-  static const String _modelName = 'gemini-2.5-flash';
+  static const String _modelName = 'gemini-3.5-flash-lite';
 
   VideoPlayerController? _videoController;
   File? _selectedVideo;
