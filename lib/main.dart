@@ -1492,6 +1492,7 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _modelReady = false;
   bool _showRomaji = true;
   bool _showReading = true;
+  bool _showKotobaMeaning = true;
   bool _autoScroll = true;
   String _statusText = 'Memuat video...';
   double _progress = 0.0;
@@ -2196,7 +2197,7 @@ Kembalikan HANYA JSON array valid tanpa markdown/penjelasan tambahan dengan form
         "surface": "言われたくない",
         "reading": "いわれたくない",
         "romaji": "iwaretakunai",
-        "meaning": "tidak mau dikatakan / dibilang"
+        "meaning": "tidak mau dibilang"
       }
     ]
   }
@@ -2204,9 +2205,11 @@ Kembalikan HANYA JSON array valid tanpa markdown/penjelasan tambahan dengan form
 Aturan ketat:
 - "start" dan "end" adalah angka detik relatif mulai dari 0.0 sampai maksimal ${chunkLen.toStringAsFixed(1)}.
 - Jangan menghasilkan timestamp yang melebihi ${chunkLen.toStringAsFixed(1)} detik.
-- Jangan membuat segmen pecahan kata tunggal yang tidak utuh.
+- "japanese" harus berupa kalimat lengkap sesuai ucapan asli.
+- "kotoba" WAJIB berisi 100% semua kata dan partikel dari "japanese" secara berurutan dari awal sampai akhir kalimat. DILARANG meringkas, DILARANG hanya memilih kata kunci, dan DILARANG melompati partikel (が, を, に, は, も, で, の, から) atau kata kerja/akhiran. Jika semua "surface" di "kotoba" digabungkan, hasilnya harus sama persis dengan teks "japanese".
+- "meaning" di setiap kotoba harus singkat dan jelas (1-2 kata bahasa Indonesia, misal: "bayi", "hentikan", "partikel objek", "sebagai") agar pas ditampilkan di bawah setiap kata.
 - "reading" harus berupa Hiragana atau Katakana sesuai bacaan aslinya.
-- Pecah "kotoba" berurutan sesuai ucapan asli beserta arti bahasa Indonesia yang natural.
+- Pecah "kotoba" berurutan beserta arti bahasa Indonesia yang natural.
 ''';
 
       final body = jsonEncode({
@@ -2568,20 +2571,36 @@ Aturan ketat:
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             child: Row(
               children: [
-                FilterChip(
-                  visualDensity: VisualDensity.compact,
-                  label: const Text('Furigana', style: TextStyle(fontSize: 12)),
-                  selected: _showReading,
-                  onSelected: (v) => setState(() => _showReading = v),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        FilterChip(
+                          visualDensity: VisualDensity.compact,
+                          label: const Text('Furigana', style: TextStyle(fontSize: 11)),
+                          selected: _showReading,
+                          onSelected: (v) => setState(() => _showReading = v),
+                        ),
+                        const SizedBox(width: 4),
+                        FilterChip(
+                          visualDensity: VisualDensity.compact,
+                          label: const Text('Romaji', style: TextStyle(fontSize: 11)),
+                          selected: _showRomaji,
+                          onSelected: (v) => setState(() => _showRomaji = v),
+                        ),
+                        const SizedBox(width: 4),
+                        FilterChip(
+                          visualDensity: VisualDensity.compact,
+                          label: const Text('Arti Kata', style: TextStyle(fontSize: 11)),
+                          selected: _showKotobaMeaning,
+                          onSelected: (v) => setState(() => _showKotobaMeaning = v),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-                const SizedBox(width: 4),
-                FilterChip(
-                  visualDensity: VisualDensity.compact,
-                  label: const Text('Romaji', style: TextStyle(fontSize: 12)),
-                  selected: _showRomaji,
-                  onSelected: (v) => setState(() => _showRomaji = v),
-                ),
-                const Spacer(),
+                const SizedBox(width: 6),
                 ElevatedButton.icon(
                   onPressed: _isProcessing
                       ? null
@@ -2591,17 +2610,17 @@ Aturan ketat:
                         ? Colors.orange.shade800
                         : const Color(0xFF556B2F),
                     foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
                   ),
                   icon: Icon(
                     canResume ? Icons.play_arrow : Icons.translate,
-                    size: 18,
+                    size: 16,
                   ),
                   label: Text(
                     canResume
                         ? 'Lanjutkan'
                         : (_segments.isEmpty ? 'Terjemahkan' : 'Ulang'),
-                    style: const TextStyle(fontSize: 13),
+                    style: const TextStyle(fontSize: 12),
                   ),
                 ),
               ],
@@ -2685,7 +2704,7 @@ Aturan ketat:
                                 seg.kotoba.isNotEmpty
                                     ? Wrap(
                                         spacing: 6,
-                                        runSpacing: 6,
+                                        runSpacing: 8,
                                         children: List.generate(
                                             seg.kotoba.length, (kIdx) {
                                           final k = seg.kotoba[kIdx];
@@ -2697,7 +2716,7 @@ Aturan ketat:
                                               padding:
                                                   const EdgeInsets.symmetric(
                                                 horizontal: 5,
-                                                vertical: 2,
+                                                vertical: 3,
                                               ),
                                               decoration: BoxDecoration(
                                                 color: isWordActive
@@ -2748,6 +2767,28 @@ Aturan ketat:
                                                             .lightBlueAccent,
                                                       ),
                                                     ),
+                                                  if (_showKotobaMeaning &&
+                                                      k.meaning.isNotEmpty)
+                                                    Padding(
+                                                      padding:
+                                                          const EdgeInsets.only(
+                                                              top: 1),
+                                                      child: Text(
+                                                        k.meaning,
+                                                        textAlign:
+                                                            TextAlign.center,
+                                                        style: TextStyle(
+                                                          fontSize: 10,
+                                                          color: isWordActive
+                                                              ? const Color(
+                                                                  0xFFD6FFAD)
+                                                              : const Color(
+                                                                      0xFFA5D6A7)
+                                                                  .withOpacity(
+                                                                      0.9),
+                                                        ),
+                                                      ),
+                                                    ),
                                                 ],
                                               ),
                                             ),
@@ -2761,7 +2802,7 @@ Aturan ketat:
                                           fontWeight: FontWeight.bold,
                                         ),
                                       ),
-                                const SizedBox(height: 5),
+                                const SizedBox(height: 6),
                                 Text(
                                   seg.translation,
                                   style: const TextStyle(
