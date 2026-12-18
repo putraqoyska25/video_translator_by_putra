@@ -44,6 +44,23 @@ jobs:
           if ! grep -q "android.permission.READ_EXTERNAL_STORAGE" "$MANIFEST"; then
             sed -i '/<application/i \    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>' "$MANIFEST"
           fi
+          if ! grep -q "android.permission.WAKE_LOCK" "$MANIFEST"; then
+            sed -i '/<application/i \    <uses-permission android:name="android.permission.WAKE_LOCK"/>' "$MANIFEST"
+          fi
+          if ! grep -q "android.permission.FOREGROUND_SERVICE" "$MANIFEST"; then
+            sed -i '/<application/i \    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>' "$MANIFEST"
+          fi
+          if ! grep -q "android.permission.FOREGROUND_SERVICE_DATA_SYNC" "$MANIFEST"; then
+            sed -i '/<application/i \    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>' "$MANIFEST"
+          fi
+          if ! grep -q "android.permission.POST_NOTIFICATIONS" "$MANIFEST"; then
+            sed -i '/<application/i \    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>' "$MANIFEST"
+          fi
+
+          # Tambahkan ForegroundService untuk proses latar belakang Android 14/15+
+          if ! grep -q "com.pravera.flutter_foreground_task.service.ForegroundService" "$MANIFEST"; then
+            sed -i '/<\/application>/i \        <service android:name="com.pravera.flutter_foreground_task.service.ForegroundService" android:foregroundServiceType="dataSync" android:exported="false" />' "$MANIFEST"
+          fi
 
           # Naikkan minSdkVersion ke 24 dan compileSdk ke 35
           if [ -f "android/app/build.gradle" ]; then
