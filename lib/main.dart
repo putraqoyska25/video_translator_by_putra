@@ -1491,8 +1491,8 @@ class PlayerPage extends StatefulWidget {
 }
 
 class _PlayerPageState extends State<PlayerPage> {
-  static const int _chunkSeconds = 180;
-  static const int _overlapSeconds = 15;
+  static const int _chunkSeconds = 60;
+  static const int _overlapSeconds = 6;
   static const List<String> _fallbackModels = [
     'gemini-3.5-flash-lite',
     'gemini-2.5-flash',
@@ -2235,8 +2235,9 @@ Kembalikan HANYA JSON array valid tanpa markdown/penjelasan tambahan dengan form
   }
 ]
 Aturan ketat:
-- "start" dan "end" adalah angka detik relatif mulai dari 0.0 sampai maksimal ${chunkLen.toStringAsFixed(1)}.
-- Jangan menghasilkan timestamp yang melebihi ${chunkLen.toStringAsFixed(1)} detik.
+- "start" dan "end" WAJIB angka detik relatif mulai dari 0.0 sampai maksimal ${chunkLen.toStringAsFixed(1)}.
+- DILARANG menghasilkan timestamp yang melebihi ${chunkLen.toStringAsFixed(1)} detik.
+- WAJIB PECAH MENJADI KALIMAT PENDEK: setiap 1 kalimat atau jeda napas menjadi 1 item JSON terpisah (durasi ideal 2-7 detik, maksimal 8 detik per item). DILARANG menggabungkan beberapa kalimat atau satu paragraf narator menjadi 1 item panjang.
 - "japanese" harus berupa kalimat lengkap sesuai ucapan asli.
 - "kotoba" WAJIB berisi 100% semua kata dan partikel dari "japanese" secara berurutan dari awal sampai akhir kalimat. DILARANG meringkas, DILARANG hanya memilih kata kunci, dan DILARANG melompati partikel (が, を, に, は, も, で, の, から) atau kata kerja/akhiran. Jika semua "surface" di "kotoba" digabungkan, hasilnya harus sama persis dengan teks "japanese".
 - "reading" harus berupa Hiragana atau Katakana sesuai bacaan aslinya.
@@ -2371,14 +2372,23 @@ Aturan ketat:
 
       final list = jsonDecode(cleaned) as List<dynamic>;
       final results = <SubtitleSegment>[];
+      double lastEnd = 0.0;
       for (final e in list) {
         if (e is! Map<String, dynamic>) continue;
-        final rawStart = ((e['start'] ?? 0) as num).toDouble();
-        final rawEnd = ((e['end'] ?? 0) as num).toDouble();
-        if (rawStart < 0 || rawStart > chunkLen + 2) continue;
-        final clampedEnd = rawEnd.clamp(rawStart + 0.2, chunkLen);
+        double rawStart = ((e['start'] ?? 0) as num).toDouble();
+        double rawEnd = ((e['end'] ?? 0) as num).toDouble();
+
+        // Normalisasi timestamp jika melenceng/melebihi durasi chunk
+        if (rawStart < 0) rawStart = lastEnd;
+        if (rawStart > chunkLen) rawStart = lastEnd;
+        if (rawEnd <= rawStart) rawEnd = (rawStart + 3.0).clamp(0.0, chunkLen);
+        final double clampedStart = rawStart.clamp(0.0, chunkLen);
+        final double clampedEnd =
+            rawEnd.clamp(clampedStart + 0.3, chunkLen);
+        lastEnd = clampedEnd;
+
         final fixedMap = Map<String, dynamic>.from(e);
-        fixedMap['start'] = rawStart.clamp(0.0, chunkLen);
+        fixedMap['start'] = clampedStart;
         fixedMap['end'] = clampedEnd;
         final seg = SubtitleSegment.fromJson(fixedMap, offsetSec);
         if (seg.japanese.trim().isNotEmpty) {
