@@ -1874,9 +1874,10 @@ class _PlayerPageState extends State<PlayerPage> {
         final result = recognizer.getResult(stream);
         stream.free();
 
-        if (result.timestamps.isNotEmpty) {
-          final ts = result.timestamps;
-          final int nKotoba = seg.kotoba.length;
+        // Validasi agar tidak menimpa waktu linear jika Whisper kesulitan (misal BGM keras)
+        final ts = result.timestamps;
+        final int nKotoba = seg.kotoba.length;
+        if (ts.isNotEmpty && ts.length >= (nKotoba / 2).ceil()) {
           for (int k = 0; k < nKotoba; k++) {
             final startIdx =
                 (k * ts.length / nKotoba).floor().clamp(0, ts.length - 1);
@@ -2005,6 +2006,7 @@ class _PlayerPageState extends State<PlayerPage> {
         final chunkSegments = await _sendToGeminiWithFallback(
           base64Audio: base64Audio,
           offsetSec: startSec,
+          chunkLen: chunkLen,
           carryOverContext: carryOverContext,
           chunkIndex: i + 1,
           totalChunks: totalChunks,
@@ -2112,6 +2114,7 @@ class _PlayerPageState extends State<PlayerPage> {
   Future<List<SubtitleSegment>> _sendToGeminiWithFallback({
     required String base64Audio,
     required double offsetSec,
+    required double chunkLen,
     required String carryOverContext,
     required int chunkIndex,
     required int totalChunks,
@@ -2132,6 +2135,7 @@ class _PlayerPageState extends State<PlayerPage> {
           modelName: modelName,
           base64Audio: base64Audio,
           offsetSec: offsetSec,
+          chunkLen: chunkLen,
           carryOverContext: carryOverContext,
           chunkIndex: chunkIndex,
           totalChunks: totalChunks,
@@ -2156,6 +2160,7 @@ class _PlayerPageState extends State<PlayerPage> {
     required String modelName,
     required String base64Audio,
     required double offsetSec,
+    required double chunkLen,
     required String carryOverContext,
     required int chunkIndex,
     required int totalChunks,
@@ -2172,8 +2177,10 @@ class _PlayerPageState extends State<PlayerPage> {
           : '\nKonteks 3 kalimat terakhir dari bagian sebelumnya (jangan diulang, gunakan hanya agar subjek dan arti tetap konsisten):\n$carryOverContext\n';
 
       final prompt = '''
-Transkrip semua dialog bahasa Jepang dari audio anime/video ini secara akurat.
-Abaikan musik latar (BGM) dan efek suara. Pisahkan ucapan antar karakter menjadi item terpisah.
+Transkrip SEMUA suara ucapan bahasa Jepang di dalam audio ini secara lengkap dan berurutan:
+- WAJIB masukkan semua dialog karakter, monolog batin, suara latar belakang, DAN suara narator/voice-over.
+- JANGAN lewatkan suara narator meskipun sedang ada musik latar (BGM) atau efek suara.
+- Hanya abaikan bagian yang benar-benar musik murni tanpa suara orang berbicara.
 $contextNote
 Kembalikan HANYA JSON array valid tanpa markdown/penjelasan tambahan dengan format persis:
 [
@@ -2194,8 +2201,10 @@ Kembalikan HANYA JSON array valid tanpa markdown/penjelasan tambahan dengan form
     ]
   }
 ]
-Aturan:
-- "start" dan "end" adalah detik relatif mulai dari awal potongan audio ini.
+Aturan ketat:
+- "start" dan "end" adalah angka detik relatif mulai dari 0.0 sampai maksimal ${chunkLen.toStringAsFixed(1)}.
+- Jangan menghasilkan timestamp yang melebihi ${chunkLen.toStringAsFixed(1)} detik.
+- Jangan membuat segmen pecahan kata tunggal yang tidak utuh.
 - "reading" harus berupa Hiragana atau Katakana sesuai bacaan aslinya.
 - Pecah "kotoba" berurutan sesuai ucapan asli beserta arti bahasa Indonesia yang natural.
 ''';
@@ -2327,10 +2336,22 @@ Aturan:
           .trim();
 
       final list = jsonDecode(cleaned) as List<dynamic>;
-      return list
-          .map((e) =>
-              SubtitleSegment.fromJson(e as Map<String, dynamic>, offsetSec))
-          .toList();
+      final results = <SubtitleSegment>[];
+      for (final e in list) {
+        if (e is! Map<String, dynamic>) continue;
+        final rawStart = ((e['start'] ?? 0) as num).toDouble();
+        final rawEnd = ((e['end'] ?? 0) as num).toDouble();
+        if (rawStart < 0 || rawStart > chunkLen + 2) continue;
+        final clampedEnd = rawEnd.clamp(rawStart + 0.2, chunkLen);
+        final fixedMap = Map<String, dynamic>.from(e);
+        fixedMap['start'] = rawStart.clamp(0.0, chunkLen);
+        fixedMap['end'] = clampedEnd;
+        final seg = SubtitleSegment.fromJson(fixedMap, offsetSec);
+        if (seg.japanese.trim().isNotEmpty) {
+          results.add(seg);
+        }
+      }
+      return results;
     }
 
     throw Exception('Semua API Key Gemini sedang terkena limit (429).');
