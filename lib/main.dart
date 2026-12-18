@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive_io.dart';
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/ffprobe_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/return_code.dart';
@@ -9,10 +10,12 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 import 'package:video_player/video_player.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  sherpa_onnx.initBindings();
   runApp(const JpVideoTranslatorApp());
 }
 
@@ -29,8 +32,8 @@ class JpVideoTranslatorApp extends StatelessWidget {
           seedColor: const Color(0xFF6B8E23),
           brightness: Brightness.dark,
         ),
-        scaffoldBackgroundColor: const Color(0xFF121610),
-        cardColor: const Color(0xFF1D2419),
+        scaffoldBackgroundColor: const Color(0xFF10140E),
+        cardColor: const Color(0xFF1B2217),
       ),
       home: const HomePage(),
     );
@@ -42,12 +45,16 @@ class KotobaItem {
   final String reading;
   final String romaji;
   final String meaning;
+  double start;
+  double end;
 
   KotobaItem({
     required this.surface,
     required this.reading,
     required this.romaji,
     required this.meaning,
+    this.start = 0.0,
+    this.end = 0.0,
   });
 
   factory KotobaItem.fromJson(Map<String, dynamic> json) {
@@ -56,6 +63,8 @@ class KotobaItem {
       reading: (json['reading'] ?? '').toString(),
       romaji: (json['romaji'] ?? '').toString(),
       meaning: (json['meaning'] ?? '').toString(),
+      start: ((json['start'] ?? 0) as num).toDouble(),
+      end: ((json['end'] ?? 0) as num).toDouble(),
     );
   }
 
@@ -64,6 +73,8 @@ class KotobaItem {
         'reading': reading,
         'romaji': romaji,
         'meaning': meaning,
+        'start': start,
+        'end': end,
       };
 }
 
@@ -96,15 +107,47 @@ class SubtitleSegment {
         }
       }
     }
-    return SubtitleSegment(
-      start: ((json['start'] ?? 0) as num).toDouble() + offset,
-      end: ((json['end'] ?? 0) as num).toDouble() + offset,
+
+    final double segStart = ((json['start'] ?? 0) as num).toDouble() + offset;
+    final double segEnd = ((json['end'] ?? 0) as num).toDouble() + offset;
+
+    final seg = SubtitleSegment(
+      start: segStart,
+      end: segEnd,
       japanese: (json['japanese'] ?? '').toString(),
       reading: (json['reading'] ?? '').toString(),
       romaji: (json['romaji'] ?? '').toString(),
       translation: (json['translation'] ?? '').toString(),
       kotoba: items,
     );
+
+    // Jika timestamp per kotoba belum ada, isi fallback character-based timing
+    final bool hasKotobaTime =
+        seg.kotoba.isNotEmpty && seg.kotoba.any((k) => k.end > k.start);
+    if (!hasKotobaTime && seg.kotoba.isNotEmpty) {
+      _assignLinearKotobaTiming(seg);
+    }
+
+    return seg;
+  }
+
+  static void _assignLinearKotobaTiming(SubtitleSegment seg) {
+    final totalDur = (seg.end - seg.start).clamp(0.1, 60.0);
+    int totalWeight = 0;
+    for (final k in seg.kotoba) {
+      final w = k.reading.isNotEmpty ? k.reading.length : k.surface.length;
+      totalWeight += w > 0 ? w : 1;
+    }
+    double cursor = seg.start;
+    for (int i = 0; i < seg.kotoba.length; i++) {
+      final k = seg.kotoba[i];
+      final w = (k.reading.isNotEmpty ? k.reading.length : k.surface.length);
+      final weight = w > 0 ? w : 1;
+      final dur = totalDur * (weight / totalWeight);
+      k.start = cursor;
+      k.end = (i == seg.kotoba.length - 1) ? seg.end : (cursor + dur);
+      cursor = k.end;
+    }
   }
 
   Map<String, dynamic> toJson() => {
@@ -130,29 +173,42 @@ class _HomePageState extends State<HomePage> {
   static const int _overlapSeconds = 15; // 15 detik overlap untuk dialog anime
   static const String _modelName = 'gemini-3.5-flash-lite';
 
+  // Model Whisper Tiny (Sherpa-ONNX) untuk Offline Alignment
+  static const String _whisperArchiveUrl =
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2';
+  static const String _whisperFolderName = 'sherpa-onnx-whisper-tiny';
+
   VideoPlayerController? _videoController;
   File? _selectedVideo;
   String _videoName = '';
   double _currentPosition = 0.0;
   int _activeIndex = -1;
+  int _activeKotobaIndex = -1;
 
   List<SubtitleSegment> _segments = [];
   List<String> _apiKeys = [];
   int _currentKeyIndex = 0;
 
   bool _isProcessing = false;
+  bool _isDownloadingModel = false;
+  bool _modelReady = false;
+  double _modelDownloadProgress = 0.0;
+  String _modelStatusText = 'Belum diunduh';
+
   bool _showRomaji = true;
   bool _showReading = true;
-  bool _showKotoba = true;
+  bool _autoScroll = true;
   String _statusText = 'Pilih video Jepang/anime untuk mulai.';
   double _progress = 0.0;
 
   final ScrollController _scrollController = ScrollController();
+  final Map<int, GlobalKey> _itemKeys = {};
 
   @override
   void initState() {
     super.initState();
     _loadApiKeys();
+    _checkOfflineModel();
   }
 
   @override
@@ -161,6 +217,107 @@ class _HomePageState extends State<HomePage> {
     _videoController?.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  Future<Directory> _getModelDir() async {
+    final doc = await getApplicationDocumentsDirectory();
+    return Directory('${doc.path}/$_whisperFolderName');
+  }
+
+  Future<void> _checkOfflineModel() async {
+    final dir = await _getModelDir();
+    final encoder = File('${dir.path}/tiny-encoder.int8.onnx');
+    final decoder = File('${dir.path}/tiny-decoder.int8.onnx');
+    final tokens = File('${dir.path}/tiny-tokens.txt');
+    final exists =
+        await encoder.exists() && await decoder.exists() && await tokens.exists();
+    if (!mounted) return;
+    setState(() {
+      _modelReady = exists;
+      _modelStatusText =
+          exists ? 'Siap (Offline Whisper Tiny aktif)' : 'Belum diunduh';
+    });
+  }
+
+  Future<void> _downloadOfflineModel() async {
+    if (_isDownloadingModel) return;
+    setState(() {
+      _isDownloadingModel = true;
+      _modelDownloadProgress = 0.0;
+      _modelStatusText = 'Menghubungkan ke server model...';
+    });
+
+    try {
+      final doc = await getApplicationDocumentsDirectory();
+      final archivePath = '${doc.path}/whisper_tiny.tar.bz2';
+      final archiveFile = File(archivePath);
+
+      final client = http.Client();
+      final req = http.Request('GET', Uri.parse(_whisperArchiveUrl));
+      final res = await client.send(req);
+
+      if (res.statusCode != 200) {
+        throw Exception('Gagal mengunduh model (${res.statusCode})');
+      }
+
+      final totalBytes = res.contentLength ?? 0;
+      int received = 0;
+      final sink = archiveFile.openWrite();
+
+      await for (final chunk in res.stream) {
+        sink.add(chunk);
+        received += chunk.length;
+        if (totalBytes > 0 && mounted) {
+          setState(() {
+            _modelDownloadProgress = received / totalBytes;
+            final mb = (received / (1024 * 1024)).toStringAsFixed(1);
+            final totalMb = (totalBytes / (1024 * 1024)).toStringAsFixed(1);
+            _modelStatusText = 'Mengunduh $mb / $totalMb MB...';
+          });
+        }
+      }
+      await sink.close();
+      client.close();
+
+      if (mounted) {
+        setState(() {
+          _modelStatusText = 'Mengekstrak file model (tunggu sebentar)...';
+        });
+      }
+
+      // Dekompresi .tar.bz2 -> tar -> ekstrak ke documents directory
+      final bytes = await archiveFile.readAsBytes();
+      final tarBytes = BZip2Decoder().decodeBytes(bytes);
+      final archive = TarDecoder().decodeBytes(tarBytes);
+
+      for (final file in archive) {
+        final outPath = '${doc.path}/${file.name}';
+        if (file.isFile) {
+          final outFile = File(outPath);
+          await outFile.parent.create(recursive: true);
+          await outFile.writeAsBytes(file.content as List<int>);
+        } else {
+          await Directory(outPath).create(recursive: true);
+        }
+      }
+
+      if (await archiveFile.exists()) await archiveFile.delete();
+      await _checkOfflineModel();
+      _showSnack('Model offline Whisper Tiny berhasil dipasang!');
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _modelStatusText = 'Gagal mengunduh: $e';
+        });
+      }
+      _showSnack('Download model gagal: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isDownloadingModel = false;
+        });
+      }
+    }
   }
 
   Future<void> _loadApiKeys() async {
@@ -185,26 +342,61 @@ class _HomePageState extends State<HomePage> {
     final controller = _videoController;
     if (controller == null || !controller.value.isInitialized) return;
     final pos = controller.value.position.inMilliseconds / 1000.0;
-    if ((pos - _currentPosition).abs() < 0.2) return;
+    if ((pos - _currentPosition).abs() < 0.08) return;
 
-    int found = -1;
+    int foundSeg = -1;
+    int foundKotoba = -1;
+
     for (int i = 0; i < _segments.length; i++) {
-      if (pos >= _segments[i].start && pos <= _segments[i].end) {
-        found = i;
+      final seg = _segments[i];
+      if (pos >= seg.start && pos <= seg.end) {
+        foundSeg = i;
+        for (int j = 0; j < seg.kotoba.length; j++) {
+          final k = seg.kotoba[j];
+          if (pos >= k.start && pos <= k.end) {
+            foundKotoba = j;
+            break;
+          }
+        }
         break;
       }
     }
 
-    setState(() {
+    final segChanged = foundSeg != _activeIndex;
+    final kotobaChanged = foundKotoba != _activeKotobaIndex;
+
+    if (segChanged || kotobaChanged) {
+      setState(() {
+        _currentPosition = pos;
+        _activeIndex = foundSeg;
+        _activeKotobaIndex = foundKotoba;
+      });
+
+      if (segChanged && _autoScroll && foundSeg >= 0) {
+        _scrollToSegment(foundSeg);
+      }
+    } else {
       _currentPosition = pos;
-      _activeIndex = found;
-    });
+    }
+  }
+
+  void _scrollToSegment(int index) {
+    final key = _itemKeys[index];
+    if (key == null) return;
+    final ctx = key.currentContext;
+    if (ctx == null) return;
+    Scrollable.ensureVisible(
+      ctx,
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+      alignment: 0.2,
+    );
   }
 
   Future<File> _getCacheFile(String videoPath) async {
     final dir = await getApplicationDocumentsDirectory();
     final safeName = videoPath.hashCode.abs().toString();
-    return File('${dir.path}/sub_$safeName.json');
+    return File('${dir.path}/sub_v2_$safeName.json');
   }
 
   Future<void> _pickVideo() async {
@@ -224,11 +416,12 @@ class _HomePageState extends State<HomePage> {
       _videoName = result.files.single.name;
       _videoController = controller;
       _segments = [];
+      _itemKeys.clear();
       _activeIndex = -1;
+      _activeKotobaIndex = -1;
       _statusText = 'Video dimuat: $_videoName';
     });
 
-    // Cek apakah sudah pernah diterjemahkan (cache lokal)
     final cacheFile = await _getCacheFile(file.path);
     if (await cacheFile.exists()) {
       try {
@@ -237,6 +430,10 @@ class _HomePageState extends State<HomePage> {
         final loaded = decoded
             .map((e) => SubtitleSegment.fromJson(e as Map<String, dynamic>, 0))
             .toList();
+        _itemKeys.clear();
+        for (int i = 0; i < loaded.length; i++) {
+          _itemKeys[i] = GlobalKey();
+        }
         setState(() {
           _segments = loaded;
           _statusText = 'Dimuat dari cache lokal (${loaded.length} kalimat).';
@@ -255,6 +452,92 @@ class _HomePageState extends State<HomePage> {
     return 0.0;
   }
 
+  Future<void> _runOfflineAlignmentIfReady(
+    List<SubtitleSegment> segments,
+    String fullAudioPath,
+    Directory tempDir,
+  ) async {
+    if (!_modelReady || segments.isEmpty) return;
+
+    setState(() {
+      _statusText = 'Menjalankan Offline Word Alignment (Sherpa-ONNX)...';
+    });
+
+    final dir = await _getModelDir();
+    final config = sherpa_onnx.OfflineRecognizerConfig(
+      model: sherpa_onnx.OfflineModelConfig(
+        whisper: sherpa_onnx.OfflineWhisperModelConfig(
+          encoder: '${dir.path}/tiny-encoder.int8.onnx',
+          decoder: '${dir.path}/tiny-decoder.int8.onnx',
+          language: 'ja',
+          task: 'transcribe',
+        ),
+        tokens: '${dir.path}/tiny-tokens.txt',
+        numThreads: 2,
+        provider: 'cpu',
+      ),
+    );
+
+    final recognizer = sherpa_onnx.OfflineRecognizer(config);
+
+    try {
+      for (int i = 0; i < segments.length; i++) {
+        final seg = segments[i];
+        if (seg.kotoba.isEmpty) continue;
+        final dur = (seg.end - seg.start).clamp(0.3, 30.0);
+        final wavPath = '${tempDir.path}/align_$i.wav';
+        final wavFile = File(wavPath);
+        if (await wavFile.exists()) await wavFile.delete();
+
+        // Ekstrak potongan WAV 16kHz mono untuk 1 kalimat
+        final cmd =
+            '-y -ss ${seg.start} -t $dur -i "$fullAudioPath" -ar 16000 -ac 1 -c:a pcm_s16le "$wavPath"';
+        final session = await FFmpegKit.execute(cmd);
+        final rc = await session.getReturnCode();
+        if (!ReturnCode.isSuccess(rc) || !await wavFile.exists()) continue;
+
+        final waveData = sherpa_onnx.readWave(wavPath);
+        final stream = recognizer.createStream();
+        stream.acceptWaveform(
+          samples: waveData.samples,
+          sampleRate: waveData.sampleRate,
+        );
+        recognizer.decode(stream);
+        final result = recognizer.getResult(stream);
+        stream.free();
+
+        // Gunakan timestamps token dari Sherpa-ONNX jika tersedia untuk menyempurnakan batas kata
+        if (result.timestamps.isNotEmpty) {
+          final ts = result.timestamps;
+          final int nKotoba = seg.kotoba.length;
+          for (int k = 0; k < nKotoba; k++) {
+            final startIdx = (k * ts.length / nKotoba).floor().clamp(0, ts.length - 1);
+            final endIdx = (((k + 1) * ts.length / nKotoba).floor() - 1)
+                .clamp(startIdx, ts.length - 1);
+            seg.kotoba[k].start = seg.start + ts[startIdx];
+            final double nextStart = (k + 1 < nKotoba)
+                ? seg.start +
+                    ts[(((k + 1) * ts.length / nKotoba).floor())
+                        .clamp(0, ts.length - 1)]
+                : seg.end;
+            seg.kotoba[k].end = nextStart.clamp(seg.kotoba[k].start + 0.05, seg.end);
+          }
+        }
+
+        if (await wavFile.exists()) await wavFile.delete();
+
+        if (i % 5 == 0 && mounted) {
+          setState(() {
+            _statusText =
+                'Offline Alignment kalimat ${i + 1} / ${segments.length}...';
+          });
+        }
+      }
+    } finally {
+      recognizer.free();
+    }
+  }
+
   Future<void> _processVideo() async {
     if (_selectedVideo == null) {
       _showSnack('Pilih video terlebih dahulu.');
@@ -270,6 +553,7 @@ class _HomePageState extends State<HomePage> {
       _isProcessing = true;
       _progress = 0.0;
       _segments = [];
+      _itemKeys.clear();
       _statusText = 'Membaca durasi video...';
     });
 
@@ -289,7 +573,6 @@ class _HomePageState extends State<HomePage> {
       final extractFile = File(fullAudioPath);
       if (await extractFile.exists()) await extractFile.delete();
 
-      // Ekstrak audio mono 16kHz 48kbps agar ukuran sangat kecil
       final extractCmd =
           '-y -i "${_selectedVideo!.path}" -vn -ac 1 -ar 16000 -b:a 48k "$fullAudioPath"';
       final extractSession = await FFmpegKit.execute(extractCmd);
@@ -336,7 +619,6 @@ class _HomePageState extends State<HomePage> {
           carryOverContext: carryOverContext,
         );
 
-        // Hapus potongan duplikat pada area overlap
         for (final seg in chunkSegments) {
           final bool isDuplicate = allSegments.any((existing) =>
               (existing.start - seg.start).abs() < 1.2 &&
@@ -348,7 +630,6 @@ class _HomePageState extends State<HomePage> {
 
         allSegments.sort((a, b) => a.start.compareTo(b.start));
 
-        // Ambil 3 kalimat terakhir sebagai konteks estafet (Context Carry-Over)
         if (allSegments.isNotEmpty) {
           final lastThree = allSegments.length >= 3
               ? allSegments.sublist(allSegments.length - 3)
@@ -358,30 +639,39 @@ class _HomePageState extends State<HomePage> {
               .join('\n');
         }
 
-        // Simpan cache bertahap agar progres tidak hilang
-        final cacheFile = await _getCacheFile(_selectedVideo!.path);
-        await cacheFile.writeAsString(
-          jsonEncode(allSegments.map((e) => e.toJson()).toList()),
-        );
-
         if (await chunkFile.exists()) await chunkFile.delete();
+
+        _itemKeys.clear();
+        for (int idx = 0; idx < allSegments.length; idx++) {
+          _itemKeys[idx] = GlobalKey();
+        }
 
         setState(() {
           _segments = List.from(allSegments);
           _progress = (i + 1) / totalChunks;
         });
 
-        // Jeda ringan untuk menghindari rate limit
         if (i < totalChunks - 1) {
           await Future.delayed(const Duration(seconds: 2));
         }
       }
 
+      // Jalankan Offline Word-Level Alignment jika model sudah diunduh
+      await _runOfflineAlignmentIfReady(allSegments, fullAudioPath, tempDir);
+
+      // Simpan hasil akhir ke cache JSON lokal
+      final cacheFile = await _getCacheFile(_selectedVideo!.path);
+      await cacheFile.writeAsString(
+        jsonEncode(allSegments.map((e) => e.toJson()).toList()),
+      );
+
       if (await extractFile.exists()) await extractFile.delete();
 
       setState(() {
-        _statusText =
-            'Selesai! ${_segments.length} kalimat berhasil diterjemahkan & disimpan di cache.';
+        _segments = List.from(allSegments);
+        _statusText = _modelReady
+            ? 'Selesai! ${_segments.length} kalimat + Offline Alignment tersimpan.'
+            : 'Selesai! ${_segments.length} kalimat tersimpan di cache.';
         _progress = 1.0;
       });
     } catch (e) {
@@ -438,7 +728,7 @@ Kembalikan HANYA JSON array valid tanpa markdown/penjelasan tambahan dengan form
 Aturan:
 - "start" dan "end" adalah detik relatif mulai dari awal potongan audio ini.
 - "reading" harus berupa Hiragana atau Katakana sesuai bacaan aslinya.
-- Pecah "kotoba" per kata penting/frasa bermakna beserta arti bahasa Indonesia yang natural.
+- Pecah "kotoba" berurutan sesuai ucapan asli beserta arti bahasa Indonesia yang natural.
 ''';
 
       final body = jsonEncode({
@@ -468,7 +758,6 @@ Aturan:
       );
 
       if (response.statusCode == 429) {
-        // Quota habis untuk key ini, putar ke key berikutnya
         _currentKeyIndex = (_currentKeyIndex + 1) % _apiKeys.length;
         attempts++;
         continue;
@@ -498,45 +787,132 @@ Aturan:
     throw Exception('Semua API Key Gemini sedang terkena limit (429).');
   }
 
+  void _showKotobaDetail(KotobaItem k) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF1D2419),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              k.reading,
+              style: const TextStyle(fontSize: 15, color: Colors.amberAccent),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              k.surface,
+              style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
+            ),
+            Text(
+              k.romaji,
+              style: const TextStyle(
+                fontSize: 15,
+                fontStyle: FontStyle.italic,
+                color: Colors.lightBlueAccent,
+              ),
+            ),
+            const Divider(height: 20, color: Colors.white24),
+            Text(
+              k.meaning,
+              style: const TextStyle(fontSize: 17, color: Colors.white),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _openSettingsDialog() {
     final controller = TextEditingController(text: _apiKeys.join('\n'));
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Pengaturan API Key Gemini'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Tempel API Key dari aistudio.google.com.\nJika punya lebih dari 1 key, pisahkan dengan baris baru (Enter) untuk rotasi otomatis saat limit.',
-              style: TextStyle(fontSize: 12, color: Colors.white70),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Pengaturan'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'API Key Gemini (aistudio.google.com)',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Jika punya lebih dari 1 key, pisahkan dengan Enter untuk rotasi otomatis.',
+                  style: TextStyle(fontSize: 11, color: Colors.white70),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: controller,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    hintText: 'AIzaSy...',
+                  ),
+                ),
+                const Divider(height: 24, color: Colors.white24),
+                const Text(
+                  'Model Offline Alignment (Sherpa-ONNX)',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _modelStatusText,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: _modelReady ? Colors.lightGreenAccent : Colors.white70,
+                  ),
+                ),
+                if (_isDownloadingModel) ...[
+                  const SizedBox(height: 8),
+                  LinearProgressIndicator(
+                    value: _modelDownloadProgress > 0
+                        ? _modelDownloadProgress
+                        : null,
+                  ),
+                ],
+                const SizedBox(height: 8),
+                ElevatedButton.icon(
+                  onPressed: _isDownloadingModel
+                      ? null
+                      : () async {
+                          Navigator.pop(ctx);
+                          await _downloadOfflineModel();
+                        },
+                  icon: Icon(_modelReady ? Icons.check_circle : Icons.download),
+                  label: Text(
+                    _modelReady
+                        ? 'Unduh Ulang Model'
+                        : 'Download Model (~75 MB)',
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              maxLines: 5,
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                hintText: 'AIzaSy...\nAIzaSy...',
-              ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Batal'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                await _saveApiKeys(controller.text);
+                if (ctx.mounted) Navigator.pop(ctx);
+                _showSnack('API Key disimpan (${_apiKeys.length} key aktif).');
+              },
+              child: const Text('Simpan'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Batal'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              await _saveApiKeys(controller.text);
-              if (ctx.mounted) Navigator.pop(ctx);
-              _showSnack('API Key disimpan (${_apiKeys.length} key aktif).');
-            },
-            child: const Text('Simpan'),
-          ),
-        ],
       ),
     );
   }
@@ -563,19 +939,35 @@ Aturan:
         backgroundColor: const Color(0xFF1A2116),
         actions: [
           IconButton(
+            icon: Icon(
+              _autoScroll ? Icons.sync : Icons.sync_disabled,
+              color: _autoScroll ? const Color(0xFF8BC34A) : Colors.white54,
+            ),
+            tooltip: 'Auto-Scroll',
+            onPressed: () => setState(() => _autoScroll = !_autoScroll),
+          ),
+          IconButton(
             icon: const Icon(Icons.settings),
-            tooltip: 'API Key Gemini',
+            tooltip: 'Pengaturan',
             onPressed: _openSettingsDialog,
           ),
         ],
       ),
+      floatingActionButton: (_segments.isNotEmpty && _activeIndex >= 0)
+          ? FloatingActionButton.small(
+              backgroundColor: const Color(0xFF556B2F),
+              onPressed: () => _scrollToSegment(_activeIndex),
+              tooltip: 'Ke Posisi Video',
+              child: const Icon(Icons.my_location, color: Colors.white),
+            )
+          : null,
       body: Column(
         children: [
           // Pemutar Video
           Container(
             color: Colors.black,
             width: double.infinity,
-            height: 220,
+            height: 210,
             child: controller != null && controller.value.isInitialized
                 ? Stack(
                     alignment: Alignment.bottomCenter,
@@ -626,13 +1018,13 @@ Aturan:
 
           // Tombol Kontrol
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             child: Row(
               children: [
                 Expanded(
                   child: ElevatedButton.icon(
                     onPressed: _isProcessing ? null : _pickVideo,
-                    icon: const Icon(Icons.video_library),
+                    icon: const Icon(Icons.video_library, size: 18),
                     label: const Text('Pilih Video'),
                   ),
                 ),
@@ -644,7 +1036,7 @@ Aturan:
                       backgroundColor: const Color(0xFF556B2F),
                       foregroundColor: Colors.white,
                     ),
-                    icon: const Icon(Icons.translate),
+                    icon: const Icon(Icons.translate, size: 18),
                     label: const Text('Terjemahkan'),
                   ),
                 ),
@@ -659,7 +1051,7 @@ Aturan:
             child: Row(
               children: [
                 FilterChip(
-                  label: const Text('Hiragana/Katakana'),
+                  label: const Text('Furigana'),
                   selected: _showReading,
                   onSelected: (v) => setState(() => _showReading = v),
                 ),
@@ -670,10 +1062,16 @@ Aturan:
                   onSelected: (v) => setState(() => _showRomaji = v),
                 ),
                 const SizedBox(width: 6),
-                FilterChip(
-                  label: const Text('Kotoba'),
-                  selected: _showKotoba,
-                  onSelected: (v) => setState(() => _showKotoba = v),
+                Chip(
+                  avatar: Icon(
+                    _modelReady ? Icons.verified : Icons.cloud_off,
+                    size: 16,
+                    color: _modelReady ? Colors.lightGreenAccent : Colors.amber,
+                  ),
+                  label: Text(
+                    _modelReady ? 'Alignment: Offline' : 'Alignment: Linear',
+                    style: const TextStyle(fontSize: 11),
+                  ),
                 ),
               ],
             ),
@@ -681,23 +1079,31 @@ Aturan:
 
           // Status & Progress Bar
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   _statusText,
-                  style: const TextStyle(fontSize: 12, color: Colors.white70),
+                  style: const TextStyle(fontSize: 11, color: Colors.white70),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                if (_isProcessing) ...[
-                  const SizedBox(height: 6),
-                  LinearProgressIndicator(value: _progress),
+                if (_isProcessing || _isDownloadingModel) ...[
+                  const SizedBox(height: 4),
+                  LinearProgressIndicator(
+                    value: _isDownloadingModel
+                        ? (_modelDownloadProgress > 0
+                            ? _modelDownloadProgress
+                            : null)
+                        : _progress,
+                  ),
                 ],
               ],
             ),
           ),
 
-          // Daftar Kartu Terjemahan & Kotoba
+          // Daftar Kalimat Compact ala Miraa
           Expanded(
             child: _segments.isEmpty
                 ? const Center(
@@ -706,145 +1112,150 @@ Aturan:
                       style: TextStyle(color: Colors.white38),
                     ),
                   )
-                : ListView.builder(
+                : SingleChildScrollView(
                     controller: _scrollController,
-                    padding: const EdgeInsets.all(12),
-                    itemCount: _segments.length,
-                    itemBuilder: (context, index) {
-                      final seg = _segments[index];
-                      final isActive = index == _activeIndex;
+                    padding: const EdgeInsets.fromLTRB(10, 4, 10, 80),
+                    child: Column(
+                      children: List.generate(_segments.length, (index) {
+                        final seg = _segments[index];
+                        final isActive = index == _activeIndex;
 
-                      return GestureDetector(
-                        onTap: () {
-                          controller?.seekTo(
-                            Duration(milliseconds: (seg.start * 1000).round()),
-                          );
-                        },
-                        child: Container(
-                          margin: const EdgeInsets.only(bottom: 10),
-                          padding: const EdgeInsets.all(12),
+                        return Container(
+                          key: _itemKeys[index],
+                          width: double.infinity,
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
                           decoration: BoxDecoration(
                             color: isActive
-                                ? const Color(0xFF2B3A21)
-                                : const Color(0xFF1D2419),
-                            borderRadius: BorderRadius.circular(12),
+                                ? const Color(0xFF28371E)
+                                : const Color(0xFF1A2016),
+                            borderRadius: BorderRadius.circular(10),
                             border: Border.all(
                               color: isActive
                                   ? const Color(0xFF8BC34A)
-                                  : Colors.white12,
+                                  : Colors.white10,
+                              width: isActive ? 1.4 : 1.0,
                             ),
                           ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '${_fmtTime(seg.start)} - ${_fmtTime(seg.end)}',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  color: Color(0xFF9CCC65),
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                seg.japanese,
-                                style: const TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              if (_showReading && seg.reading.isNotEmpty)
-                                Padding(
-                                  padding: const EdgeInsets.only(top: 2),
-                                  child: Text(
-                                    seg.reading,
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      color: Colors.amberAccent,
-                                    ),
+                          child: InkWell(
+                            onTap: () {
+                              controller?.seekTo(
+                                Duration(
+                                    milliseconds: (seg.start * 1000).round()),
+                              );
+                            },
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                // Baris timestamp kecil
+                                Text(
+                                  '${_fmtTime(seg.start)} - ${_fmtTime(seg.end)}',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    color: isActive
+                                        ? const Color(0xFFB2FF59)
+                                        : Colors.white38,
                                   ),
                                 ),
-                              if (_showRomaji && seg.romaji.isNotEmpty)
-                                Padding(
-                                  padding: const EdgeInsets.only(top: 2),
-                                  child: Text(
-                                    seg.romaji,
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      fontStyle: FontStyle.italic,
-                                      color: Colors.lightBlueAccent,
-                                    ),
+                                const SizedBox(height: 4),
+                                // Baris Jepang Compact ala Miraa (Furigana / Kanji / Romaji sejajar)
+                                seg.kotoba.isNotEmpty
+                                    ? Wrap(
+                                        spacing: 6,
+                                        runSpacing: 6,
+                                        children: List.generate(
+                                            seg.kotoba.length, (kIdx) {
+                                          final k = seg.kotoba[kIdx];
+                                          final isWordActive = isActive &&
+                                              kIdx == _activeKotobaIndex;
+                                          return GestureDetector(
+                                            onTap: () => _showKotobaDetail(k),
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 5,
+                                                vertical: 2,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: isWordActive
+                                                    ? const Color(0xFF8BC34A)
+                                                        .withOpacity(0.32)
+                                                    : Colors.transparent,
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                              ),
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  if (_showReading &&
+                                                      k.reading.isNotEmpty)
+                                                    Text(
+                                                      k.reading,
+                                                      style: TextStyle(
+                                                        fontSize: 10,
+                                                        color: isWordActive
+                                                            ? Colors.amber
+                                                            : Colors.amberAccent
+                                                                .withOpacity(
+                                                                    0.85),
+                                                      ),
+                                                    ),
+                                                  Text(
+                                                    k.surface,
+                                                    style: TextStyle(
+                                                      fontSize: 17,
+                                                      fontWeight: isWordActive
+                                                          ? FontWeight.w900
+                                                          : FontWeight.bold,
+                                                      color: isWordActive
+                                                          ? const Color(
+                                                              0xFFE6FF9A)
+                                                          : Colors.white,
+                                                    ),
+                                                  ),
+                                                  if (_showRomaji &&
+                                                      k.romaji.isNotEmpty)
+                                                    Text(
+                                                      k.romaji,
+                                                      style: const TextStyle(
+                                                        fontSize: 10,
+                                                        fontStyle:
+                                                            FontStyle.italic,
+                                                        color: Colors
+                                                            .lightBlueAccent,
+                                                      ),
+                                                    ),
+                                                ],
+                                              ),
+                                            ),
+                                          );
+                                        }),
+                                      )
+                                    : Text(
+                                        seg.japanese,
+                                        style: const TextStyle(
+                                          fontSize: 17,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                const SizedBox(height: 5),
+                                // Arti bahasa Indonesia
+                                Text(
+                                  seg.translation,
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    color: Colors.white70,
                                   ),
-                                ),
-                              const SizedBox(height: 6),
-                              Text(
-                                seg.translation,
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  color: Colors.white,
-                                ),
-                              ),
-                              if (_showKotoba && seg.kotoba.isNotEmpty) ...[
-                                const SizedBox(height: 8),
-                                Wrap(
-                                  spacing: 6,
-                                  runSpacing: 6,
-                                  children: seg.kotoba.map((k) {
-                                    return Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 5,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black26,
-                                        borderRadius: BorderRadius.circular(8),
-                                        border:
-                                            Border.all(color: Colors.white12),
-                                      ),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            k.surface,
-                                            style: const TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.bold,
-                                            ),
-                                          ),
-                                          if (_showReading)
-                                            Text(
-                                              k.reading,
-                                              style: const TextStyle(
-                                                fontSize: 11,
-                                                color: Colors.amberAccent,
-                                              ),
-                                            ),
-                                          if (_showRomaji)
-                                            Text(
-                                              k.romaji,
-                                              style: const TextStyle(
-                                                fontSize: 11,
-                                                color: Colors.lightBlueAccent,
-                                              ),
-                                            ),
-                                          Text(
-                                            k.meaning,
-                                            style: const TextStyle(
-                                              fontSize: 11,
-                                              color: Colors.white70,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    );
-                                  }).toList(),
                                 ),
                               ],
-                            ],
+                            ),
                           ),
-                        ),
-                      );
-                    },
+                        );
+                      }),
+                    ),
                   ),
           ),
         ],
