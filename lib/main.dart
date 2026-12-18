@@ -100,11 +100,11 @@ class JpVideoTranslatorApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark().copyWith(
         colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF6B8E23),
+          seedColor: const Color(0xFFC9A44C),
           brightness: Brightness.dark,
         ),
-        scaffoldBackgroundColor: const Color(0xFF10140E),
-        cardColor: const Color(0xFF1B2217),
+        scaffoldBackgroundColor: const Color(0xFF0B0B0C),
+        cardColor: const Color(0xFF151517),
       ),
       home: const HomeShellPage(),
     );
@@ -348,7 +348,7 @@ String fmtDateShort(int millis) {
 }
 
 // =====================================================================
-// HALAMAN UTAMA (BERANDA + FOLDER PROJEK) ALA POWERDIRECTOR
+// HALAMAN UTAMA (BERANDA + FOLDER PROJEK)
 // =====================================================================
 class HomeShellPage extends StatefulWidget {
   const HomeShellPage({super.key});
@@ -670,7 +670,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
               },
               child: Row(
                 children: [
-                  const Icon(Icons.folder, color: Colors.amberAccent, size: 18),
+                  const Icon(Icons.folder, color: Color(0xFFE2C275), size: 18),
                   const SizedBox(width: 8),
                   Text(f.name),
                 ],
@@ -742,6 +742,10 @@ class _HomeShellPageState extends State<HomeShellPage> {
             child: const Text('Batal'),
           ),
           ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFC9A44C),
+              foregroundColor: const Color(0xFF0B0B0C),
+            ),
             onPressed: () async {
               final name = ctrl.text.trim();
               if (name.isEmpty) return;
@@ -780,6 +784,10 @@ class _HomeShellPageState extends State<HomeShellPage> {
             child: const Text('Batal'),
           ),
           ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFC9A44C),
+              foregroundColor: const Color(0xFF0B0B0C),
+            ),
             onPressed: () async {
               final newName = ctrl.text.trim();
               if (newName.isEmpty) return;
@@ -879,7 +887,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
                   _modelStatusText,
                   style: TextStyle(
                     fontSize: 12,
-                    color: _modelReady ? Colors.lightGreenAccent : Colors.white70,
+                    color: _modelReady ? const Color(0xFFE2C275) : Colors.white70,
                   ),
                 ),
                 if (_isDownloadingModel) ...[
@@ -888,10 +896,15 @@ class _HomeShellPageState extends State<HomeShellPage> {
                     value: _modelDownloadProgress > 0
                         ? _modelDownloadProgress
                         : null,
+                    color: const Color(0xFFC9A44C),
                   ),
                 ],
                 const SizedBox(height: 8),
                 ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF2B2518),
+                    foregroundColor: const Color(0xFFF3D88B),
+                  ),
                   onPressed: _isDownloadingModel
                       ? null
                       : () async {
@@ -914,6 +927,10 @@ class _HomeShellPageState extends State<HomeShellPage> {
               child: const Text('Batal'),
             ),
             ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFC9A44C),
+                foregroundColor: const Color(0xFF0B0B0C),
+              ),
               onPressed: () async {
                 await _saveApiKeys(controller.text);
                 if (ctx.mounted) Navigator.pop(ctx);
@@ -930,12 +947,12 @@ class _HomeShellPageState extends State<HomeShellPage> {
   Widget _buildVideoCard(TranslatedVideoRecord rec) {
     final isSelected = _selectedPaths.contains(rec.videoPath);
     return Card(
-      color: isSelected ? const Color(0xFF2B3B21) : const Color(0xFF1A2016),
+      color: isSelected ? const Color(0xFF262115) : const Color(0xFF151517),
       margin: const EdgeInsets.only(bottom: 10),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
         side: BorderSide(
-          color: isSelected ? const Color(0xFF8BC34A) : Colors.white10,
+          color: isSelected ? const Color(0xFFC9A44C) : Colors.white10,
           width: isSelected ? 1.5 : 1.0,
         ),
       ),
@@ -957,7 +974,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
                 width: 60,
                 height: 60,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF263020),
+                  color: const Color(0xFF1F1B14),
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Center(
@@ -967,15 +984,15 @@ class _HomeShellPageState extends State<HomeShellPage> {
                               ? Icons.check_circle
                               : Icons.radio_button_unchecked,
                           color: isSelected
-                              ? const Color(0xFFB2FF59)
+                              ? const Color(0xFFE2C275)
                               : Colors.white54,
                           size: 28,
                         )
                       : Icon(
                           rec.isComplete ? Icons.play_circle_fill : Icons.timelapse,
                           color: rec.isComplete
-                              ? const Color(0xFF8BC34A)
-                              : Colors.amberAccent,
+                              ? const Color(0xFFC9A44C)
+                              : const Color(0xFFF3D88B),
                           size: 32,
                         ),
                 ),
@@ -1006,7 +1023,9 @@ class _HomeShellPageState extends State<HomeShellPage> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 11,
-                        color: rec.isComplete ? Colors.white60 : Colors.amberAccent,
+                        color: rec.isComplete
+                            ? Colors.white60
+                            : const Color(0xFFE2C275),
                       ),
                     ),
                   ],
@@ -1063,14 +1082,14 @@ class _HomeShellPageState extends State<HomeShellPage> {
         Container(
           decoration: BoxDecoration(
             gradient: const LinearGradient(
-              colors: [Color(0xFF556B2F), Color(0xFF8BC34A)],
+              colors: [Color(0xFF9F7E33), Color(0xFFD6B566)],
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
             ),
             borderRadius: BorderRadius.circular(18),
             boxShadow: [
               BoxShadow(
-                color: const Color(0xFF8BC34A).withOpacity(0.22),
+                color: const Color(0xFFC9A44C).withOpacity(0.22),
                 blurRadius: 14,
                 offset: const Offset(0, 6),
               ),
@@ -1085,20 +1104,21 @@ class _HomeShellPageState extends State<HomeShellPage> {
                 padding: EdgeInsets.symmetric(vertical: 24, horizontal: 16),
                 child: Column(
                   children: [
-                    Icon(Icons.add_box_rounded, color: Colors.white, size: 36),
+                    Icon(Icons.add_box_rounded,
+                        color: Color(0xFF0B0B0C), size: 36),
                     SizedBox(height: 8),
                     Text(
                       'Terjemahkan Video Baru',
                       style: TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.bold,
-                        color: Colors.white,
+                        color: Color(0xFF0B0B0C),
                       ),
                     ),
                     SizedBox(height: 3),
                     Text(
                       'Pilih video Jepang/anime dari galeri HP',
-                      style: TextStyle(fontSize: 12, color: Colors.white70),
+                      style: TextStyle(fontSize: 12, color: Color(0xFF261F0E)),
                     ),
                   ],
                 ),
@@ -1110,7 +1130,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
-            color: const Color(0xFF1A2016),
+            color: const Color(0xFF151517),
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: Colors.white10),
           ),
@@ -1118,7 +1138,9 @@ class _HomeShellPageState extends State<HomeShellPage> {
             children: [
               Icon(
                 _modelReady ? Icons.verified : Icons.cloud_off,
-                color: _modelReady ? Colors.lightGreenAccent : Colors.amber,
+                color: _modelReady
+                    ? const Color(0xFFE2C275)
+                    : Colors.white54,
                 size: 18,
               ),
               const SizedBox(width: 8),
@@ -1133,7 +1155,10 @@ class _HomeShellPageState extends State<HomeShellPage> {
               if (!_modelReady && !_isDownloadingModel)
                 TextButton(
                   onPressed: _downloadOfflineModel,
-                  child: const Text('Unduh'),
+                  child: const Text(
+                    'Unduh',
+                    style: TextStyle(color: Color(0xFFE2C275)),
+                  ),
                 ),
             ],
           ),
@@ -1142,6 +1167,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
           const SizedBox(height: 6),
           LinearProgressIndicator(
             value: _modelDownloadProgress > 0 ? _modelDownloadProgress : null,
+            color: const Color(0xFFC9A44C),
           ),
         ],
         const SizedBox(height: 20),
@@ -1163,7 +1189,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
           Container(
             padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 20),
             decoration: BoxDecoration(
-              color: const Color(0xFF171D14),
+              color: const Color(0xFF151517),
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: Colors.white10),
             ),
@@ -1194,7 +1220,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
       return Column(
         children: [
           Container(
-            color: const Color(0xFF1A2116),
+            color: const Color(0xFF151517),
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
             child: Row(
               children: [
@@ -1207,7 +1233,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
                     });
                   },
                 ),
-                const Icon(Icons.folder, color: Colors.amberAccent, size: 20),
+                const Icon(Icons.folder, color: Color(0xFFE2C275), size: 20),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -1251,12 +1277,15 @@ class _HomeShellPageState extends State<HomeShellPage> {
           width: double.infinity,
           child: ElevatedButton.icon(
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF556B2F),
-              foregroundColor: Colors.white,
+              backgroundColor: const Color(0xFFC9A44C),
+              foregroundColor: const Color(0xFF0B0B0C),
               padding: const EdgeInsets.symmetric(vertical: 14),
             ),
             icon: const Icon(Icons.create_new_folder),
-            label: const Text('Buat Folder Projek Baru'),
+            label: const Text(
+              'Buat Folder Projek Baru',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
             onPressed: _showCreateFolderDialog,
           ),
         ),
@@ -1276,7 +1305,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
             final count =
                 _library.where((v) => v.folderId == folder.id).length;
             return Card(
-              color: const Color(0xFF1A2016),
+              color: const Color(0xFF151517),
               margin: const EdgeInsets.only(bottom: 10),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(14),
@@ -1285,7 +1314,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
               child: ListTile(
                 leading: const Icon(
                   Icons.folder,
-                  color: Colors.amberAccent,
+                  color: Color(0xFFE2C275),
                   size: 32,
                 ),
                 title: Text(
@@ -1353,7 +1382,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
     return Scaffold(
       appBar: _isSelecting
           ? AppBar(
-              backgroundColor: const Color(0xFF28371E),
+              backgroundColor: const Color(0xFF262115),
               leading: IconButton(
                 icon: const Icon(Icons.close),
                 onPressed: _clearSelection,
@@ -1395,15 +1424,19 @@ class _HomeShellPageState extends State<HomeShellPage> {
               ],
             )
           : AppBar(
-              backgroundColor: const Color(0xFF1A2116),
+              backgroundColor: const Color(0xFF151517),
               title: const Text(
                 'JP Video Translator by putra',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFFF3D88B),
+                ),
                 overflow: TextOverflow.ellipsis,
               ),
               actions: [
                 IconButton(
-                  icon: const Icon(Icons.settings),
+                  icon: const Icon(Icons.settings, color: Color(0xFFE2C275)),
                   tooltip: 'Pengaturan',
                   onPressed: _openSettingsDialog,
                 ),
@@ -1411,8 +1444,8 @@ class _HomeShellPageState extends State<HomeShellPage> {
             ),
       body: _tabIndex == 0 ? _buildBerandaTab() : _buildFolderProjekTab(),
       bottomNavigationBar: NavigationBar(
-        backgroundColor: const Color(0xFF151B12),
-        indicatorColor: const Color(0xFF3E5224),
+        backgroundColor: const Color(0xFF111113),
+        indicatorColor: const Color(0xFF3A311A),
         selectedIndex: _tabIndex,
         onDestinationSelected: (idx) {
           setState(() {
@@ -1424,12 +1457,12 @@ class _HomeShellPageState extends State<HomeShellPage> {
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home),
+            selectedIcon: Icon(Icons.home, color: Color(0xFFE2C275)),
             label: 'Beranda',
           ),
           NavigationDestination(
             icon: Icon(Icons.folder_outlined),
-            selectedIcon: Icon(Icons.folder),
+            selectedIcon: Icon(Icons.folder, color: Color(0xFFE2C275)),
             label: 'Folder Projek',
           ),
         ],
@@ -1875,7 +1908,6 @@ class _PlayerPageState extends State<PlayerPage> {
         final result = recognizer.getResult(stream);
         stream.free();
 
-        // Validasi agar tidak menimpa waktu linear jika Whisper kesulitan (misal BGM keras)
         final ts = result.timestamps;
         final int nKotoba = seg.kotoba.length;
         if (ts.isNotEmpty && ts.length >= (nKotoba / 2).ceil()) {
@@ -2207,7 +2239,6 @@ Aturan ketat:
 - Jangan menghasilkan timestamp yang melebihi ${chunkLen.toStringAsFixed(1)} detik.
 - "japanese" harus berupa kalimat lengkap sesuai ucapan asli.
 - "kotoba" WAJIB berisi 100% semua kata dan partikel dari "japanese" secara berurutan dari awal sampai akhir kalimat. DILARANG meringkas, DILARANG hanya memilih kata kunci, dan DILARANG melompati partikel (が, を, に, は, も, で, の, から) atau kata kerja/akhiran. Jika semua "surface" di "kotoba" digabungkan, hasilnya harus sama persis dengan teks "japanese".
-- "meaning" di setiap kotoba harus singkat dan jelas (1-2 kata bahasa Indonesia, misal: "bayi", "hentikan", "partikel objek", "sebagai") agar pas ditampilkan di bawah setiap kata.
 - "reading" harus berupa Hiragana atau Katakana sesuai bacaan aslinya.
 - Pecah "kotoba" berurutan beserta arti bahasa Indonesia yang natural.
 ''';
@@ -2363,7 +2394,7 @@ Aturan ketat:
   void _showKotobaDetail(KotobaItem k) {
     showModalBottomSheet(
       context: context,
-      backgroundColor: const Color(0xFF1D2419),
+      backgroundColor: const Color(0xFF1A1814),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
@@ -2375,7 +2406,7 @@ Aturan ketat:
           children: [
             Text(
               k.reading,
-              style: const TextStyle(fontSize: 15, color: Colors.amberAccent),
+              style: const TextStyle(fontSize: 15, color: Color(0xFFE2C275)),
             ),
             const SizedBox(height: 2),
             Text(
@@ -2416,17 +2447,17 @@ Aturan ketat:
 
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: const Color(0xFF1A2116),
+        backgroundColor: const Color(0xFF151517),
         title: Text(
           _videoName,
-          style: const TextStyle(fontSize: 15),
+          style: const TextStyle(fontSize: 15, color: Color(0xFFF3D88B)),
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
           IconButton(
             icon: Icon(
               _autoScroll ? Icons.sync : Icons.sync_disabled,
-              color: _autoScroll ? const Color(0xFF8BC34A) : Colors.white54,
+              color: _autoScroll ? const Color(0xFFE2C275) : Colors.white54,
             ),
             tooltip: 'Auto-Scroll',
             onPressed: () => setState(() => _autoScroll = !_autoScroll),
@@ -2435,10 +2466,10 @@ Aturan ketat:
       ),
       floatingActionButton: (_segments.isNotEmpty && _activeIndex >= 0)
           ? FloatingActionButton.small(
-              backgroundColor: const Color(0xFF556B2F),
+              backgroundColor: const Color(0xFFC9A44C),
               onPressed: () => _scrollToSegment(_activeIndex),
               tooltip: 'Ke Posisi Video',
-              child: const Icon(Icons.my_location, color: Colors.white),
+              child: const Icon(Icons.my_location, color: Color(0xFF0B0B0C)),
             )
           : null,
       body: Column(
@@ -2455,12 +2486,12 @@ Aturan ketat:
                     ),
                   )
                 : const Center(
-                    child: CircularProgressIndicator(),
+                    child: CircularProgressIndicator(color: Color(0xFFC9A44C)),
                   ),
           ),
           if (hasVideo)
             Container(
-              color: const Color(0xFF141911),
+              color: const Color(0xFF111113),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -2483,7 +2514,7 @@ Aturan ketat:
                             ),
                           ),
                           child: Slider(
-                            activeColor: const Color(0xFF8BC34A),
+                            activeColor: const Color(0xFFC9A44C),
                             inactiveColor: Colors.white24,
                             min: 0.0,
                             max: _videoDuration > 0 ? _videoDuration : 1.0,
@@ -2527,7 +2558,7 @@ Aturan ketat:
                           style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
-                            color: Color(0xFFB2FF59),
+                            color: Color(0xFFF3D88B),
                           ),
                         ),
                       ),
@@ -2538,8 +2569,8 @@ Aturan ketat:
                       ),
                       IconButton.filled(
                         style: IconButton.styleFrom(
-                          backgroundColor: const Color(0xFF556B2F),
-                          foregroundColor: Colors.white,
+                          backgroundColor: const Color(0xFFC9A44C),
+                          foregroundColor: const Color(0xFF0B0B0C),
                         ),
                         iconSize: 28,
                         icon: Icon(
@@ -2579,6 +2610,8 @@ Aturan ketat:
                         FilterChip(
                           visualDensity: VisualDensity.compact,
                           label: const Text('Furigana', style: TextStyle(fontSize: 11)),
+                          selectedColor: const Color(0xFF3A311A),
+                          checkmarkColor: const Color(0xFFF3D88B),
                           selected: _showReading,
                           onSelected: (v) => setState(() => _showReading = v),
                         ),
@@ -2586,6 +2619,8 @@ Aturan ketat:
                         FilterChip(
                           visualDensity: VisualDensity.compact,
                           label: const Text('Romaji', style: TextStyle(fontSize: 11)),
+                          selectedColor: const Color(0xFF3A311A),
+                          checkmarkColor: const Color(0xFFF3D88B),
                           selected: _showRomaji,
                           onSelected: (v) => setState(() => _showRomaji = v),
                         ),
@@ -2593,6 +2628,8 @@ Aturan ketat:
                         FilterChip(
                           visualDensity: VisualDensity.compact,
                           label: const Text('Arti Kata', style: TextStyle(fontSize: 11)),
+                          selectedColor: const Color(0xFF3A311A),
+                          checkmarkColor: const Color(0xFFF3D88B),
                           selected: _showKotobaMeaning,
                           onSelected: (v) => setState(() => _showKotobaMeaning = v),
                         ),
@@ -2608,8 +2645,10 @@ Aturan ketat:
                   style: ElevatedButton.styleFrom(
                     backgroundColor: canResume
                         ? Colors.orange.shade800
-                        : const Color(0xFF556B2F),
-                    foregroundColor: Colors.white,
+                        : const Color(0xFFC9A44C),
+                    foregroundColor: canResume
+                        ? Colors.white
+                        : const Color(0xFF0B0B0C),
                     padding: const EdgeInsets.symmetric(horizontal: 10),
                   ),
                   icon: Icon(
@@ -2620,7 +2659,10 @@ Aturan ketat:
                     canResume
                         ? 'Lanjutkan'
                         : (_segments.isEmpty ? 'Terjemahkan' : 'Ulang'),
-                    style: const TextStyle(fontSize: 12),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
               ],
@@ -2639,7 +2681,10 @@ Aturan ketat:
                 ),
                 if (_isProcessing) ...[
                   const SizedBox(height: 4),
-                  LinearProgressIndicator(value: _progress),
+                  LinearProgressIndicator(
+                    value: _progress,
+                    color: const Color(0xFFC9A44C),
+                  ),
                 ],
               ],
             ),
@@ -2671,12 +2716,12 @@ Aturan ketat:
                           ),
                           decoration: BoxDecoration(
                             color: isActive
-                                ? const Color(0xFF28371E)
-                                : const Color(0xFF1A2016),
+                                ? const Color(0xFF211C13)
+                                : const Color(0xFF151517),
                             borderRadius: BorderRadius.circular(10),
                             border: Border.all(
                               color: isActive
-                                  ? const Color(0xFF8BC34A)
+                                  ? const Color(0xFFC9A44C)
                                   : Colors.white10,
                               width: isActive ? 1.4 : 1.0,
                             ),
@@ -2696,15 +2741,15 @@ Aturan ketat:
                                   style: TextStyle(
                                     fontSize: 10,
                                     color: isActive
-                                        ? const Color(0xFFB2FF59)
+                                        ? const Color(0xFFF3D88B)
                                         : Colors.white38,
                                   ),
                                 ),
                                 const SizedBox(height: 4),
                                 seg.kotoba.isNotEmpty
                                     ? Wrap(
-                                        spacing: 6,
-                                        runSpacing: 8,
+                                        spacing: 2,
+                                        runSpacing: 2,
                                         children: List.generate(
                                             seg.kotoba.length, (kIdx) {
                                           final k = seg.kotoba[kIdx];
@@ -2715,16 +2760,16 @@ Aturan ketat:
                                             child: Container(
                                               padding:
                                                   const EdgeInsets.symmetric(
-                                                horizontal: 5,
-                                                vertical: 3,
+                                                horizontal: 2,
+                                                vertical: 1,
                                               ),
                                               decoration: BoxDecoration(
                                                 color: isWordActive
-                                                    ? const Color(0xFF8BC34A)
-                                                        .withOpacity(0.32)
+                                                    ? const Color(0xFFC9A44C)
+                                                        .withOpacity(0.28)
                                                     : Colors.transparent,
                                                 borderRadius:
-                                                    BorderRadius.circular(6),
+                                                    BorderRadius.circular(4),
                                               ),
                                               child: Column(
                                                 mainAxisSize: MainAxisSize.min,
@@ -2734,10 +2779,13 @@ Aturan ketat:
                                                     Text(
                                                       k.reading,
                                                       style: TextStyle(
-                                                        fontSize: 10,
+                                                        fontSize: 8.5,
+                                                        height: 1.05,
                                                         color: isWordActive
-                                                            ? Colors.amber
-                                                            : Colors.amberAccent
+                                                            ? const Color(
+                                                                0xFFF7E3A3)
+                                                            : const Color(
+                                                                    0xFFE2C275)
                                                                 .withOpacity(
                                                                     0.85),
                                                       ),
@@ -2745,13 +2793,14 @@ Aturan ketat:
                                                   Text(
                                                     k.surface,
                                                     style: TextStyle(
-                                                      fontSize: 17,
+                                                      fontSize: 14,
+                                                      height: 1.1,
                                                       fontWeight: isWordActive
                                                           ? FontWeight.w900
                                                           : FontWeight.bold,
                                                       color: isWordActive
                                                           ? const Color(
-                                                              0xFFE6FF9A)
+                                                              0xFFF7E3A3)
                                                           : Colors.white,
                                                     ),
                                                   ),
@@ -2760,7 +2809,8 @@ Aturan ketat:
                                                     Text(
                                                       k.romaji,
                                                       style: const TextStyle(
-                                                        fontSize: 10,
+                                                        fontSize: 8.5,
+                                                        height: 1.05,
                                                         fontStyle:
                                                             FontStyle.italic,
                                                         color: Colors
@@ -2769,24 +2819,20 @@ Aturan ketat:
                                                     ),
                                                   if (_showKotobaMeaning &&
                                                       k.meaning.isNotEmpty)
-                                                    Padding(
-                                                      padding:
-                                                          const EdgeInsets.only(
-                                                              top: 1),
-                                                      child: Text(
-                                                        k.meaning,
-                                                        textAlign:
-                                                            TextAlign.center,
-                                                        style: TextStyle(
-                                                          fontSize: 10,
-                                                          color: isWordActive
-                                                              ? const Color(
-                                                                  0xFFD6FFAD)
-                                                              : const Color(
-                                                                      0xFFA5D6A7)
-                                                                  .withOpacity(
-                                                                      0.9),
-                                                        ),
+                                                    Text(
+                                                      k.meaning,
+                                                      textAlign:
+                                                          TextAlign.center,
+                                                      style: TextStyle(
+                                                        fontSize: 8.5,
+                                                        height: 1.05,
+                                                        color: isWordActive
+                                                            ? const Color(
+                                                                0xFFF3D88B)
+                                                            : const Color(
+                                                                    0xFFD4BC82)
+                                                                .withOpacity(
+                                                                    0.9),
                                                       ),
                                                     ),
                                                 ],
@@ -2798,7 +2844,7 @@ Aturan ketat:
                                     : Text(
                                         seg.japanese,
                                         style: const TextStyle(
-                                          fontSize: 17,
+                                          fontSize: 14,
                                           fontWeight: FontWeight.bold,
                                         ),
                                       ),
