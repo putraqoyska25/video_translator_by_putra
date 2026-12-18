@@ -1,7 +1,7 @@
 name: video_translator_by_putra
 description: Offline-cached Japanese video translator with Hiragana, Katakana, Romaji, and per-kotoba meaning.
 publish_to: 'none'
-version: 2.1.0+3
+version: 2.3.0+4
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
@@ -19,6 +19,7 @@ dependencies:
   archive: ^3.6.1
   wakelock_plus: 1.2.8
   flutter_foreground_task: ^8.13.0
+  flutter_local_notifications: ^17.2.4
 
 dependency_overrides:
   package_info_plus: 8.3.0
