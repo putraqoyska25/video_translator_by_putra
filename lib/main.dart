@@ -147,6 +147,7 @@ class TranslatedVideoRecord {
   final String cacheFileName;
   final String? folderId;
   final int segmentCount;
+  final int completedChunks;
   final double durationSec;
   final bool isComplete;
   final bool hasOfflineAlignment;
@@ -158,6 +159,7 @@ class TranslatedVideoRecord {
     required this.cacheFileName,
     this.folderId,
     required this.segmentCount,
+    this.completedChunks = 0,
     required this.durationSec,
     required this.isComplete,
     required this.hasOfflineAlignment,
@@ -171,6 +173,7 @@ class TranslatedVideoRecord {
         cacheFileName: (json['cacheFileName'] ?? '').toString(),
         folderId: json['folderId']?.toString(),
         segmentCount: (json['segmentCount'] ?? 0) as int,
+        completedChunks: (json['completedChunks'] ?? 0) as int,
         durationSec: ((json['durationSec'] ?? 0) as num).toDouble(),
         isComplete: (json['isComplete'] ?? false) as bool,
         hasOfflineAlignment: (json['hasOfflineAlignment'] ?? false) as bool,
@@ -183,6 +186,7 @@ class TranslatedVideoRecord {
         'cacheFileName': cacheFileName,
         'folderId': folderId,
         'segmentCount': segmentCount,
+        'completedChunks': completedChunks,
         'durationSec': durationSec,
         'isComplete': isComplete,
         'hasOfflineAlignment': hasOfflineAlignment,
@@ -196,6 +200,7 @@ class TranslatedVideoRecord {
       cacheFileName: cacheFileName,
       folderId: clearFolder ? null : (folderId ?? this.folderId),
       segmentCount: segmentCount,
+      completedChunks: completedChunks,
       durationSec: durationSec,
       isComplete: isComplete,
       hasOfflineAlignment: hasOfflineAlignment,
@@ -996,10 +1001,13 @@ class _HomeShellPageState extends State<HomeShellPage> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${rec.segmentCount} kalimat • ${fmtDuration(rec.durationSec)} • ${_folderNameById(rec.folderId)}',
+                      '${rec.segmentCount} kalimat • ${fmtDuration(rec.durationSec)} • ${_folderNameById(rec.folderId)}${rec.isComplete ? "" : " • Belum selesai"}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 11, color: Colors.white60),
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: rec.isComplete ? Colors.white60 : Colors.amberAccent,
+                      ),
                     ),
                   ],
                 ),
@@ -1470,6 +1478,9 @@ class _PlayerPageState extends State<PlayerPage> {
   int _activeKotobaIndex = -1;
 
   List<SubtitleSegment> _segments = [];
+  bool _isComplete = false;
+  int _completedChunks = 0;
+
   List<String> _apiKeys = [];
   int _currentKeyIndex = 0;
 
@@ -1598,6 +1609,7 @@ class _PlayerPageState extends State<PlayerPage> {
     required String videoPath,
     required String videoName,
     required int segmentCount,
+    required int completedChunks,
     required double durationSec,
     required bool isComplete,
     required bool hasOfflineAlignment,
@@ -1622,6 +1634,7 @@ class _PlayerPageState extends State<PlayerPage> {
       cacheFileName: _cacheFileNameFor(videoPath),
       folderId: keptFolderId,
       segmentCount: segmentCount,
+      completedChunks: completedChunks,
       durationSec: durationSec,
       isComplete: isComplete,
       hasOfflineAlignment: hasOfflineAlignment,
@@ -1644,6 +1657,7 @@ class _PlayerPageState extends State<PlayerPage> {
     String videoPath,
     String videoName,
     List<SubtitleSegment> segments, {
+    required int completedChunks,
     required bool isComplete,
     required bool hasOfflineAlignment,
   }) async {
@@ -1656,6 +1670,7 @@ class _PlayerPageState extends State<PlayerPage> {
         videoPath: videoPath,
         videoName: videoName,
         segmentCount: segments.length,
+        completedChunks: completedChunks,
         durationSec: _videoDuration,
         isComplete: isComplete,
         hasOfflineAlignment: hasOfflineAlignment,
@@ -1678,6 +1693,22 @@ class _PlayerPageState extends State<PlayerPage> {
       _statusText = 'Video dimuat: $displayName';
     });
 
+    // Cek status selesai/belum selesai dari riwayat
+    final prefs = await SharedPreferences.getInstance();
+    final rawLibrary = prefs.getString('jp_vt_library') ?? '[]';
+    bool recComplete = false;
+    int recChunks = 0;
+    try {
+      final lib = (jsonDecode(rawLibrary) as List<dynamic>)
+          .map((e) => TranslatedVideoRecord.fromJson(e as Map<String, dynamic>))
+          .toList();
+      final match = lib.where((r) => r.videoPath == file.path);
+      if (match.isNotEmpty) {
+        recComplete = match.first.isComplete;
+        recChunks = match.first.completedChunks;
+      }
+    } catch (_) {}
+
     final cacheFile = await _getCacheFile(file.path);
     if (await cacheFile.exists()) {
       try {
@@ -1693,7 +1724,11 @@ class _PlayerPageState extends State<PlayerPage> {
         if (!mounted) return;
         setState(() {
           _segments = loaded;
-          _statusText = 'Dimuat dari cache lokal (${loaded.length} kalimat).';
+          _isComplete = recComplete;
+          _completedChunks = recChunks;
+          _statusText = recComplete
+              ? 'Dimuat dari cache lokal (${loaded.length} kalimat).'
+              : 'Belum selesai (${loaded.length} kalimat tersimpan). Tekan "Lanjutkan".';
         });
       } catch (_) {}
     }
@@ -1868,21 +1903,35 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
 
-  Future<void> _processVideo() async {
+  Future<void> _processVideo({bool resume = false}) async {
     if (_apiKeys.isEmpty) {
       _showSnack('Masukkan minimal 1 API Key Gemini di menu Pengaturan Beranda.');
       return;
     }
 
+    final List<SubtitleSegment> allSegments =
+        resume ? List<SubtitleSegment>.from(_segments) : [];
+    final int startChunkIndex = resume ? _completedChunks : 0;
+
     setState(() {
       _isProcessing = true;
+      _isComplete = false;
       _progress = 0.0;
-      _segments = [];
-      _itemKeys.clear();
-      _statusText = 'Membaca durasi video...';
+      if (!resume) {
+        _segments = [];
+        _completedChunks = 0;
+        _itemKeys.clear();
+      }
+      _statusText = resume
+          ? 'Melanjutkan dari bagian ${startChunkIndex + 1}...'
+          : 'Membaca durasi video...';
     });
     _syncWakelock();
-    await _startBackgroundService('Memulai proses terjemahan video...');
+    await _startBackgroundService(
+      resume
+          ? 'Melanjutkan proses terjemahan video...'
+          : 'Memulai proses terjemahan video...',
+    );
 
     final tempDir = await getTemporaryDirectory();
     final fullAudioPath = '${tempDir.path}/extracted_audio.mp3';
@@ -1908,10 +1957,17 @@ class _PlayerPageState extends State<PlayerPage> {
       }
 
       final int totalChunks = (duration / _chunkSeconds).ceil();
-      final List<SubtitleSegment> allSegments = [];
       String carryOverContext = '';
+      if (allSegments.isNotEmpty) {
+        final lastThree = allSegments.length >= 3
+            ? allSegments.sublist(allSegments.length - 3)
+            : allSegments;
+        carryOverContext = lastThree
+            .map((s) => '${s.japanese} => ${s.translation}')
+            .join('\n');
+      }
 
-      for (int i = 0; i < totalChunks; i++) {
+      for (int i = startChunkIndex; i < totalChunks; i++) {
         final double startSec = (i * _chunkSeconds).toDouble();
         final double chunkLen =
             (startSec + _chunkSeconds + _overlapSeconds > duration)
@@ -1972,10 +2028,12 @@ class _PlayerPageState extends State<PlayerPage> {
 
         if (await chunkFile.exists()) await chunkFile.delete();
 
+        _completedChunks = i + 1;
         await _saveCache(
           _selectedVideo.path,
           _videoName,
           allSegments,
+          completedChunks: _completedChunks,
           isComplete: false,
           hasOfflineAlignment: false,
         );
@@ -2002,6 +2060,7 @@ class _PlayerPageState extends State<PlayerPage> {
         _selectedVideo.path,
         _videoName,
         allSegments,
+        completedChunks: totalChunks,
         isComplete: true,
         hasOfflineAlignment: _modelReady,
       );
@@ -2014,12 +2073,13 @@ class _PlayerPageState extends State<PlayerPage> {
       if (mounted) {
         setState(() {
           _segments = List.from(allSegments);
+          _isComplete = true;
+          _completedChunks = totalChunks;
           _statusText = doneMsg;
           _progress = 1.0;
         });
       }
 
-      // Notifikasi pop-up + suara bahwa projek benar-benar 100% selesai
       await showCompletionNotification(
         title: 'Terjemahan Selesai 100%!',
         body: '$_videoName (${allSegments.length} kalimat siap ditonton).',
@@ -2028,14 +2088,14 @@ class _PlayerPageState extends State<PlayerPage> {
       if (mounted) {
         setState(() {
           _statusText =
-              'Terhenti (${_segments.length} kalimat sudah tersimpan): $e';
+              'Terhenti (${_segments.length} kalimat tersimpan): $e';
         });
-        _showSnack('Error: $e');
+        _showSnack('Terhenti: $e');
       }
       await showCompletionNotification(
         title: 'Terjemahan Terhenti',
         body:
-            '$_videoName berhenti (${_segments.length} kalimat sudah tersimpan). Cek koneksi lalu ulangi.',
+            '$_videoName berhenti (${_segments.length} kalimat sudah tersimpan). Tekan "Lanjutkan".',
       );
     } finally {
       await _stopBackgroundService();
@@ -2280,6 +2340,7 @@ Aturan:
     final controller = _videoController;
     final hasVideo = controller != null && controller.value.isInitialized;
     final remaining = (_videoDuration - _sliderValue).clamp(0.0, _videoDuration);
+    final bool canResume = _segments.isNotEmpty && !_isComplete;
 
     return Scaffold(
       appBar: AppBar(
@@ -2435,30 +2496,43 @@ Aturan:
               ),
             ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             child: Row(
               children: [
                 FilterChip(
-                  label: const Text('Furigana'),
+                  visualDensity: VisualDensity.compact,
+                  label: const Text('Furigana', style: TextStyle(fontSize: 12)),
                   selected: _showReading,
                   onSelected: (v) => setState(() => _showReading = v),
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 4),
                 FilterChip(
-                  label: const Text('Romaji'),
+                  visualDensity: VisualDensity.compact,
+                  label: const Text('Romaji', style: TextStyle(fontSize: 12)),
                   selected: _showRomaji,
                   onSelected: (v) => setState(() => _showRomaji = v),
                 ),
                 const Spacer(),
                 ElevatedButton.icon(
-                  onPressed: _isProcessing ? null : _processVideo,
+                  onPressed: _isProcessing
+                      ? null
+                      : () => _processVideo(resume: canResume),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF556B2F),
+                    backgroundColor: canResume
+                        ? Colors.orange.shade800
+                        : const Color(0xFF556B2F),
                     foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
                   ),
-                  icon: const Icon(Icons.translate, size: 18),
+                  icon: Icon(
+                    canResume ? Icons.play_arrow : Icons.translate,
+                    size: 18,
+                  ),
                   label: Text(
-                    _segments.isEmpty ? 'Terjemahkan' : 'Terjemah Ulang',
+                    canResume
+                        ? 'Lanjutkan'
+                        : (_segments.isEmpty ? 'Terjemahkan' : 'Ulang'),
+                    style: const TextStyle(fontSize: 13),
                   ),
                 ),
               ],
