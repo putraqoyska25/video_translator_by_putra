@@ -1522,6 +1522,7 @@ class _PlayerPageState extends State<PlayerPage> {
   int _currentKeyIndex = 0;
 
   bool _isProcessing = false;
+  bool _cancelRequested = false;
   bool _modelReady = false;
   bool _showRomaji = true;
   bool _showReading = true;
@@ -1545,6 +1546,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   @override
   void dispose() {
+    _cancelRequested = true;
     WakelockPlus.disable();
     _videoController?.removeListener(_onVideoTick);
     _videoController?.dispose();
@@ -1855,12 +1857,27 @@ class _PlayerPageState extends State<PlayerPage> {
     return 0.0;
   }
 
+  Future<void> _delayWithCancel(int seconds) async {
+    for (int s = 0; s < seconds * 5; s++) {
+      if (_cancelRequested) return;
+      await Future.delayed(const Duration(milliseconds: 200));
+    }
+  }
+
+  void _stopProcessing() {
+    if (!_isProcessing) return;
+    setState(() {
+      _cancelRequested = true;
+      _statusText = 'Menghentikan proses...';
+    });
+  }
+
   Future<void> _runOfflineAlignmentIfReady(
     List<SubtitleSegment> segments,
     String fullAudioPath,
     Directory tempDir,
   ) async {
-    if (!_modelReady || segments.isEmpty) return;
+    if (!_modelReady || segments.isEmpty || _cancelRequested) return;
     const msg = 'Menjalankan Offline Word Alignment (Sherpa-ONNX)...';
     if (mounted) {
       setState(() => _statusText = msg);
@@ -1885,6 +1902,7 @@ class _PlayerPageState extends State<PlayerPage> {
     final recognizer = sherpa_onnx.OfflineRecognizer(config);
     try {
       for (int i = 0; i < segments.length; i++) {
+        if (_cancelRequested) break;
         final seg = segments[i];
         if (seg.kotoba.isEmpty) continue;
         final dur = (seg.end - seg.start).clamp(0.3, 30.0);
@@ -1952,6 +1970,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
     setState(() {
       _isProcessing = true;
+      _cancelRequested = false;
       _isComplete = false;
       _progress = 0.0;
       if (!resume) {
@@ -1976,6 +1995,8 @@ class _PlayerPageState extends State<PlayerPage> {
     try {
       final duration = await _getMediaDurationSeconds(_selectedVideo.path);
       if (duration <= 0) throw Exception('Gagal membaca durasi video.');
+
+      if (_cancelRequested) throw Exception('Dibatalkan pengguna');
 
       if (mounted) {
         setState(() => _statusText = 'Mengekstrak audio ringan dari video...');
@@ -2005,6 +2026,8 @@ class _PlayerPageState extends State<PlayerPage> {
       }
 
       for (int i = startChunkIndex; i < totalChunks; i++) {
+        if (_cancelRequested) break;
+
         final double startSec = (i * _chunkSeconds).toDouble();
         final double chunkLen =
             (startSec + _chunkSeconds + _overlapSeconds > duration)
@@ -2036,7 +2059,8 @@ class _PlayerPageState extends State<PlayerPage> {
         final audioBytes = await chunkFile.readAsBytes();
         final base64Audio = base64Encode(audioBytes);
 
-        final chunkSegments = await _sendToGeminiWithFallback(
+        // Auto-retry tanpa henti sampai berhasil atau tombol Berhenti ditekan
+        final chunkSegments = await _sendToGeminiEndlessRetry(
           base64Audio: base64Audio,
           offsetSec: startSec,
           chunkLen: chunkLen,
@@ -2044,6 +2068,11 @@ class _PlayerPageState extends State<PlayerPage> {
           chunkIndex: i + 1,
           totalChunks: totalChunks,
         );
+
+        if (_cancelRequested) {
+          if (await chunkFile.exists()) await chunkFile.delete();
+          break;
+        }
 
         for (final seg in chunkSegments) {
           final bool isDuplicate = allSegments.any((existing) =>
@@ -2088,9 +2117,20 @@ class _PlayerPageState extends State<PlayerPage> {
           });
         }
 
-        if (i < totalChunks - 1) {
-          await Future.delayed(const Duration(seconds: 2));
+        if (i < totalChunks - 1 && !_cancelRequested) {
+          await _delayWithCancel(2);
         }
+      }
+
+      if (_cancelRequested) {
+        if (mounted) {
+          setState(() {
+            _statusText =
+                'Dihentikan pengguna (${allSegments.length} kalimat tersimpan). Tekan "Lanjutkan" kapan saja.';
+          });
+          _showSnack('Proses dihentikan. Progress tersimpan.');
+        }
+        return;
       }
 
       await _runOfflineAlignmentIfReady(allSegments, fullAudioPath, tempDir);
@@ -2125,23 +2165,67 @@ class _PlayerPageState extends State<PlayerPage> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _statusText =
-              'Terhenti (${_segments.length} kalimat tersimpan): $e';
+          _statusText = _cancelRequested
+              ? 'Dihentikan pengguna (${_segments.length} kalimat tersimpan).'
+              : 'Terhenti (${_segments.length} kalimat tersimpan): $e';
         });
-        _showSnack('Terhenti: $e');
+        if (!_cancelRequested) {
+          _showSnack('Terhenti: $e');
+        }
       }
-      await showCompletionNotification(
-        title: 'Terjemahan Terhenti',
-        body:
-            '$_videoName berhenti (${_segments.length} kalimat sudah tersimpan).',
-      );
+      if (!_cancelRequested) {
+        await showCompletionNotification(
+          title: 'Terjemahan Terhenti',
+          body:
+              '$_videoName berhenti (${_segments.length} kalimat sudah tersimpan).',
+        );
+      }
     } finally {
       await _stopBackgroundService();
       if (mounted) {
-        setState(() => _isProcessing = false);
+        setState(() {
+          _isProcessing = false;
+          _cancelRequested = false;
+        });
       }
       _syncWakelock();
     }
+  }
+
+  /// Loop tanpa henti: jika server sibuk / 429 / jaringan putus, otomatis ulang
+  /// terus-menerus sampai berhasil atau pengguna menekan tombol Berhenti.
+  Future<List<SubtitleSegment>> _sendToGeminiEndlessRetry({
+    required String base64Audio,
+    required double offsetSec,
+    required double chunkLen,
+    required String carryOverContext,
+    required int chunkIndex,
+    required int totalChunks,
+  }) async {
+    int round = 0;
+    while (!_cancelRequested) {
+      round++;
+      try {
+        return await _sendToGeminiWithFallback(
+          base64Audio: base64Audio,
+          offsetSec: offsetSec,
+          chunkLen: chunkLen,
+          carryOverContext: carryOverContext,
+          chunkIndex: chunkIndex,
+          totalChunks: totalChunks,
+        );
+      } catch (e) {
+        if (_cancelRequested) return [];
+        final waitMsg =
+            'Server sibuk / limit (percobaan ke-$round) di bag. $chunkIndex/$totalChunks. Mencoba ulang otomatis dlm 8d...';
+        if (mounted) {
+          setState(() => _statusText = waitMsg);
+        }
+        await _updateBackgroundService(waitMsg);
+        await _delayWithCancel(8);
+      }
+    }
+    return [];
   }
 
   Future<List<SubtitleSegment>> _sendToGeminiWithFallback({
@@ -2154,6 +2238,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }) async {
     Object? lastErr;
     for (int mIdx = 0; mIdx < _fallbackModels.length; mIdx++) {
+      if (_cancelRequested) return [];
       final modelName = _fallbackModels[mIdx];
       try {
         if (mIdx > 0) {
@@ -2175,12 +2260,14 @@ class _PlayerPageState extends State<PlayerPage> {
         );
       } catch (e) {
         lastErr = e;
+        if (_cancelRequested) return [];
         final errStr = e.toString();
         final isRetryableModelErr = errStr.contains('(503)') ||
             errStr.contains('(500)') ||
             errStr.contains('(502)') ||
             errStr.contains('(504)') ||
-            errStr.contains('(404)');
+            errStr.contains('(404)') ||
+            errStr.contains('(429)');
         if (!isRetryableModelErr || mIdx == _fallbackModels.length - 1) {
           rethrow;
         }
@@ -2199,7 +2286,7 @@ class _PlayerPageState extends State<PlayerPage> {
     required int totalChunks,
   }) async {
     int keyAttempts = 0;
-    while (keyAttempts < _apiKeys.length) {
+    while (keyAttempts < _apiKeys.length && !_cancelRequested) {
       final apiKey = _apiKeys[_currentKeyIndex % _apiKeys.length];
       final uri = Uri.parse(
         'https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey',
@@ -2264,90 +2351,15 @@ Aturan ketat:
         }
       });
 
-      const List<int> retryDelaysSec = [4, 7];
-      http.Response? response;
-      Object? lastNetworkError;
+      final response = await http
+          .post(
+            uri,
+            headers: {'Content-Type': 'application/json'},
+            body: body,
+          )
+          .timeout(const Duration(seconds: 90));
 
-      for (int attempt = 0; attempt <= retryDelaysSec.length; attempt++) {
-        try {
-          lastNetworkError = null;
-          response = await http
-              .post(
-                uri,
-                headers: {'Content-Type': 'application/json'},
-                body: body,
-              )
-              .timeout(const Duration(seconds: 90));
-
-          final isServerBusy = response.statusCode == 503 ||
-              response.statusCode == 500 ||
-              response.statusCode == 502 ||
-              response.statusCode == 504;
-
-          if (!isServerBusy) break;
-
-          if (attempt < retryDelaysSec.length) {
-            final waitSec = retryDelaysSec[attempt];
-            final retryMsg =
-                '$modelName sibuk (${response.statusCode}) bag. $chunkIndex/$totalChunks. Ulang ${attempt + 1}/${retryDelaysSec.length} dlm ${waitSec}d...';
-            if (mounted) {
-              setState(() => _statusText = retryMsg);
-            }
-            await _updateBackgroundService(retryMsg);
-            await Future.delayed(Duration(seconds: waitSec));
-          }
-        } on SocketException catch (e) {
-          lastNetworkError = e;
-          if (attempt < retryDelaysSec.length) {
-            final waitSec = retryDelaysSec[attempt];
-            final retryMsg =
-                'Koneksi terputus di bag. $chunkIndex/$totalChunks. Ulang ${attempt + 1}/${retryDelaysSec.length} dlm ${waitSec}d...';
-            if (mounted) {
-              setState(() => _statusText = retryMsg);
-            }
-            await _updateBackgroundService(retryMsg);
-            await Future.delayed(Duration(seconds: waitSec));
-          } else {
-            rethrow;
-          }
-        } on http.ClientException catch (e) {
-          lastNetworkError = e;
-          if (attempt < retryDelaysSec.length) {
-            final waitSec = retryDelaysSec[attempt];
-            final retryMsg =
-                'Gangguan jaringan di bag. $chunkIndex/$totalChunks. Ulang ${attempt + 1}/${retryDelaysSec.length} dlm ${waitSec}d...';
-            if (mounted) {
-              setState(() => _statusText = retryMsg);
-            }
-            await _updateBackgroundService(retryMsg);
-            await Future.delayed(Duration(seconds: waitSec));
-          } else {
-            rethrow;
-          }
-        } on TimeoutException catch (e) {
-          lastNetworkError = e;
-          if (attempt < retryDelaysSec.length) {
-            final waitSec = retryDelaysSec[attempt];
-            final retryMsg =
-                'Timeout di bag. $chunkIndex/$totalChunks. Ulang ${attempt + 1}/${retryDelaysSec.length} dlm ${waitSec}d...';
-            if (mounted) {
-              setState(() => _statusText = retryMsg);
-            }
-            await _updateBackgroundService(retryMsg);
-            await Future.delayed(Duration(seconds: waitSec));
-          } else {
-            rethrow;
-          }
-        }
-      }
-
-      if (response == null) {
-        throw Exception(
-          lastNetworkError != null
-              ? 'Gagal koneksi ke server Gemini: $lastNetworkError'
-              : 'Tidak mendapat respons dari server Gemini.',
-        );
-      }
+      if (_cancelRequested) return [];
 
       if (response.statusCode == 429) {
         _currentKeyIndex = (_currentKeyIndex + 1) % _apiKeys.length;
@@ -2378,7 +2390,6 @@ Aturan ketat:
         double rawStart = ((e['start'] ?? 0) as num).toDouble();
         double rawEnd = ((e['end'] ?? 0) as num).toDouble();
 
-        // Normalisasi timestamp jika melenceng/melebihi durasi chunk
         if (rawStart < 0) rawStart = lastEnd;
         if (rawStart > chunkLen) rawStart = lastEnd;
         if (rawEnd <= rawStart) rawEnd = (rawStart + 3.0).clamp(0.0, chunkLen);
@@ -2648,33 +2659,48 @@ Aturan ketat:
                   ),
                 ),
                 const SizedBox(width: 6),
-                ElevatedButton.icon(
-                  onPressed: _isProcessing
-                      ? null
-                      : () => _processVideo(resume: canResume),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: canResume
-                        ? Colors.orange.shade800
-                        : const Color(0xFFC9A44C),
-                    foregroundColor: canResume
-                        ? Colors.white
-                        : const Color(0xFF0B0B0C),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                  ),
-                  icon: Icon(
-                    canResume ? Icons.play_arrow : Icons.translate,
-                    size: 16,
-                  ),
-                  label: Text(
-                    canResume
-                        ? 'Lanjutkan'
-                        : (_segments.isEmpty ? 'Terjemahkan' : 'Ulang'),
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
+                _isProcessing
+                    ? ElevatedButton.icon(
+                        onPressed: _stopProcessing,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.red.shade800,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
+                        icon: const Icon(Icons.stop, size: 16),
+                        label: const Text(
+                          'Berhenti',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      )
+                    : ElevatedButton.icon(
+                        onPressed: () => _processVideo(resume: canResume),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: canResume
+                              ? Colors.orange.shade800
+                              : const Color(0xFFC9A44C),
+                          foregroundColor: canResume
+                              ? Colors.white
+                              : const Color(0xFF0B0B0C),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
+                        icon: Icon(
+                          canResume ? Icons.play_arrow : Icons.translate,
+                          size: 16,
+                        ),
+                        label: Text(
+                          canResume
+                              ? 'Lanjutkan'
+                              : (_segments.isEmpty ? 'Terjemahkan' : 'Ulang'),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
               ],
             ),
           ),
@@ -2719,10 +2745,10 @@ Aturan ketat:
                         return Container(
                           key: _itemKeys[index],
                           width: double.infinity,
-                          margin: const EdgeInsets.only(bottom: 8),
+                          margin: const EdgeInsets.only(bottom: 7),
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 8,
+                            horizontal: 9,
+                            vertical: 7,
                           ),
                           decoration: BoxDecoration(
                             color: isActive
@@ -2749,17 +2775,17 @@ Aturan ketat:
                                 Text(
                                   '${fmtDuration(seg.start)} - ${fmtDuration(seg.end)}',
                                   style: TextStyle(
-                                    fontSize: 10,
+                                    fontSize: 9.5,
                                     color: isActive
                                         ? const Color(0xFFF3D88B)
                                         : Colors.white38,
                                   ),
                                 ),
-                                const SizedBox(height: 4),
+                                const SizedBox(height: 3),
                                 seg.kotoba.isNotEmpty
                                     ? Wrap(
                                         spacing: 2,
-                                        runSpacing: 2,
+                                        runSpacing: 1.5,
                                         children: List.generate(
                                             seg.kotoba.length, (kIdx) {
                                           final k = seg.kotoba[kIdx];
@@ -2770,8 +2796,8 @@ Aturan ketat:
                                             child: Container(
                                               padding:
                                                   const EdgeInsets.symmetric(
-                                                horizontal: 2,
-                                                vertical: 1,
+                                                horizontal: 1.5,
+                                                vertical: 0.5,
                                               ),
                                               decoration: BoxDecoration(
                                                 color: isWordActive
@@ -2789,8 +2815,8 @@ Aturan ketat:
                                                     Text(
                                                       k.reading,
                                                       style: TextStyle(
-                                                        fontSize: 8.5,
-                                                        height: 1.05,
+                                                        fontSize: 8,
+                                                        height: 1.0,
                                                         color: isWordActive
                                                             ? const Color(
                                                                 0xFFF7E3A3)
@@ -2803,8 +2829,8 @@ Aturan ketat:
                                                   Text(
                                                     k.surface,
                                                     style: TextStyle(
-                                                      fontSize: 14,
-                                                      height: 1.1,
+                                                      fontSize: 13,
+                                                      height: 1.05,
                                                       fontWeight: isWordActive
                                                           ? FontWeight.w900
                                                           : FontWeight.bold,
@@ -2819,8 +2845,8 @@ Aturan ketat:
                                                     Text(
                                                       k.romaji,
                                                       style: const TextStyle(
-                                                        fontSize: 8.5,
-                                                        height: 1.05,
+                                                        fontSize: 8,
+                                                        height: 1.0,
                                                         fontStyle:
                                                             FontStyle.italic,
                                                         color: Colors
@@ -2834,8 +2860,8 @@ Aturan ketat:
                                                       textAlign:
                                                           TextAlign.center,
                                                       style: TextStyle(
-                                                        fontSize: 8.5,
-                                                        height: 1.05,
+                                                        fontSize: 8,
+                                                        height: 1.0,
                                                         color: isWordActive
                                                             ? const Color(
                                                                 0xFFF3D88B)
@@ -2854,15 +2880,15 @@ Aturan ketat:
                                     : Text(
                                         seg.japanese,
                                         style: const TextStyle(
-                                          fontSize: 14,
+                                          fontSize: 13,
                                           fontWeight: FontWeight.bold,
                                         ),
                                       ),
-                                const SizedBox(height: 6),
+                                const SizedBox(height: 5),
                                 Text(
                                   seg.translation,
                                   style: const TextStyle(
-                                    fontSize: 13,
+                                    fontSize: 12.5,
                                     color: Colors.white70,
                                   ),
                                 ),
