@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,6 +9,7 @@ import 'package:ffmpeg_kit_flutter_new/return_code.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -15,10 +17,60 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 import 'package:video_player/video_player.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
-void main() {
+final FlutterLocalNotificationsPlugin localNotifications =
+    FlutterLocalNotificationsPlugin();
+
+Future<void> initLocalNotifications() async {
+  const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+  const initSettings = InitializationSettings(android: androidInit);
+  await localNotifications.initialize(initSettings);
+
+  final androidPlugin =
+      localNotifications.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+  if (androidPlugin != null) {
+    await androidPlugin.requestNotificationsPermission();
+    const doneChannel = AndroidNotificationChannel(
+      'jp_vt_done_channel',
+      'Status Terjemahan Selesai',
+      description:
+          'Notifikasi penting dengan suara saat proses terjemahan selesai atau terhenti.',
+      importance: Importance.high,
+      playSound: true,
+    );
+    await androidPlugin.createNotificationChannel(doneChannel);
+  }
+}
+
+Future<void> showCompletionNotification({
+  required String title,
+  required String body,
+}) async {
+  const androidDetails = AndroidNotificationDetails(
+    'jp_vt_done_channel',
+    'Status Terjemahan Selesai',
+    channelDescription:
+        'Notifikasi penting dengan suara saat proses terjemahan selesai atau terhenti.',
+    importance: Importance.high,
+    priority: Priority.high,
+    playSound: true,
+    enableVibration: true,
+    icon: '@mipmap/ic_launcher',
+  );
+  const details = NotificationDetails(android: androidDetails);
+  await localNotifications.show(
+    999,
+    title,
+    body,
+    details,
+  );
+}
+
+void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   sherpa_onnx.initBindings();
   FlutterForegroundTask.initCommunicationPort();
+  await initLocalNotifications();
   runApp(const JpVideoTranslatorApp());
 }
 
@@ -1444,7 +1496,6 @@ class _PlayerPageState extends State<PlayerPage> {
 
   @override
   void dispose() {
-    // Pastikan layar kembali normal saat keluar dari halaman pemutar
     WakelockPlus.disable();
     _videoController?.removeListener(_onVideoTick);
     _videoController?.dispose();
@@ -1452,7 +1503,6 @@ class _PlayerPageState extends State<PlayerPage> {
     super.dispose();
   }
 
-  // ---------- Kontrol Layar Tetap Nyala (Wakelock) ----------
   void _syncWakelock() {
     final isPlaying = _videoController?.value.isPlaying ?? false;
     if (isPlaying || _isProcessing) {
@@ -1462,7 +1512,6 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
 
-  // ---------- Kontrol Foreground Service (Tetap Jalan di Latar Belakang) ----------
   Future<void> _startBackgroundService(String initialText) async {
     try {
       final perm = await FlutterForegroundTask.checkNotificationPermission();
@@ -1969,6 +2018,12 @@ class _PlayerPageState extends State<PlayerPage> {
           _progress = 1.0;
         });
       }
+
+      // Notifikasi pop-up + suara bahwa projek benar-benar 100% selesai
+      await showCompletionNotification(
+        title: 'Terjemahan Selesai 100%!',
+        body: '$_videoName (${allSegments.length} kalimat siap ditonton).',
+      );
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -1977,6 +2032,11 @@ class _PlayerPageState extends State<PlayerPage> {
         });
         _showSnack('Error: $e');
       }
+      await showCompletionNotification(
+        title: 'Terjemahan Terhenti',
+        body:
+            '$_videoName berhenti (${_segments.length} kalimat sudah tersimpan). Cek koneksi lalu ulangi.',
+      );
     } finally {
       await _stopBackgroundService();
       if (mounted) {
@@ -2055,35 +2115,87 @@ Aturan:
 
       const List<int> retryDelaysSec = [5, 8, 12];
       http.Response? response;
+      Object? lastNetworkError;
 
       for (int attempt = 0; attempt <= retryDelaysSec.length; attempt++) {
-        response = await http.post(
-          uri,
-          headers: {'Content-Type': 'application/json'},
-          body: body,
-        );
+        try {
+          lastNetworkError = null;
+          response = await http
+              .post(
+                uri,
+                headers: {'Content-Type': 'application/json'},
+                body: body,
+              )
+              .timeout(const Duration(seconds: 90));
 
-        final isServerBusy = response.statusCode == 503 ||
-            response.statusCode == 500 ||
-            response.statusCode == 502 ||
-            response.statusCode == 504;
+          final isServerBusy = response.statusCode == 503 ||
+              response.statusCode == 500 ||
+              response.statusCode == 502 ||
+              response.statusCode == 504;
 
-        if (!isServerBusy) break;
+          if (!isServerBusy) break;
 
-        if (attempt < retryDelaysSec.length) {
-          final waitSec = retryDelaysSec[attempt];
-          final retryMsg =
-              'Server sibuk (${response!.statusCode}) bag. $chunkIndex/$totalChunks. Ulang ${attempt + 1}/${retryDelaysSec.length} dlm ${waitSec}d...';
-          if (mounted) {
-            setState(() => _statusText = retryMsg);
+          if (attempt < retryDelaysSec.length) {
+            final waitSec = retryDelaysSec[attempt];
+            final retryMsg =
+                'Server sibuk (${response.statusCode}) bag. $chunkIndex/$totalChunks. Ulang ${attempt + 1}/${retryDelaysSec.length} dlm ${waitSec}d...';
+            if (mounted) {
+              setState(() => _statusText = retryMsg);
+            }
+            await _updateBackgroundService(retryMsg);
+            await Future.delayed(Duration(seconds: waitSec));
           }
-          await _updateBackgroundService(retryMsg);
-          await Future.delayed(Duration(seconds: waitSec));
+        } on SocketException catch (e) {
+          lastNetworkError = e;
+          if (attempt < retryDelaysSec.length) {
+            final waitSec = retryDelaysSec[attempt];
+            final retryMsg =
+                'Koneksi terputus di bag. $chunkIndex/$totalChunks. Ulang ${attempt + 1}/${retryDelaysSec.length} dlm ${waitSec}d...';
+            if (mounted) {
+              setState(() => _statusText = retryMsg);
+            }
+            await _updateBackgroundService(retryMsg);
+            await Future.delayed(Duration(seconds: waitSec));
+          } else {
+            rethrow;
+          }
+        } on http.ClientException catch (e) {
+          lastNetworkError = e;
+          if (attempt < retryDelaysSec.length) {
+            final waitSec = retryDelaysSec[attempt];
+            final retryMsg =
+                'Gangguan jaringan di bag. $chunkIndex/$totalChunks. Ulang ${attempt + 1}/${retryDelaysSec.length} dlm ${waitSec}d...';
+            if (mounted) {
+              setState(() => _statusText = retryMsg);
+            }
+            await _updateBackgroundService(retryMsg);
+            await Future.delayed(Duration(seconds: waitSec));
+          } else {
+            rethrow;
+          }
+        } on TimeoutException catch (e) {
+          lastNetworkError = e;
+          if (attempt < retryDelaysSec.length) {
+            final waitSec = retryDelaysSec[attempt];
+            final retryMsg =
+                'Timeout di bag. $chunkIndex/$totalChunks. Ulang ${attempt + 1}/${retryDelaysSec.length} dlm ${waitSec}d...';
+            if (mounted) {
+              setState(() => _statusText = retryMsg);
+            }
+            await _updateBackgroundService(retryMsg);
+            await Future.delayed(Duration(seconds: waitSec));
+          } else {
+            rethrow;
+          }
         }
       }
 
       if (response == null) {
-        throw Exception('Tidak mendapat respons dari server Gemini.');
+        throw Exception(
+          lastNetworkError != null
+              ? 'Gagal koneksi ke server Gemini: $lastNetworkError'
+              : 'Tidak mendapat respons dari server Gemini.',
+        );
       }
 
       if (response.statusCode == 429) {
