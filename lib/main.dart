@@ -1498,6 +1498,28 @@ class _SubtitleCard extends StatelessWidget {
     required this.onTapKotoba,
   });
 
+  bool _isPunctuationOrParticle(KotobaItem k) {
+    final s = k.surface.trim();
+    final m = k.meaning.trim().toLowerCase();
+
+    final isPunct = RegExp(
+      r'^[、。！？・「」『』（）\(\)\[\]\.,!\?…―〜～\s]+$',
+    ).hasMatch(s);
+    if (isPunct ||
+        m == 'koma' ||
+        m == 'titik' ||
+        m == 'tanda tanya' ||
+        m == 'tanda seru') {
+      return true;
+    }
+
+    if (m.startsWith('partikel')) {
+      return true;
+    }
+
+    return false;
+  }
+
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<int>(
@@ -1578,6 +1600,11 @@ class _SubtitleCard extends StatelessWidget {
       children: List.generate(seg.kotoba.length, (kIdx) {
         final k = seg.kotoba[kIdx];
         final isWordActive = isSegActive && kIdx == activeKotobaIdx;
+        final hideInlineMeaning = _isPunctuationOrParticle(k);
+        final isPurePunct = RegExp(
+          r'^[、。！？・「」『』（）\(\)\[\]\.,!\?…―〜～\s]+$',
+        ).hasMatch(k.surface.trim());
+
         return GestureDetector(
           onTap: () => onTapKotoba(k),
           child: Container(
@@ -1594,7 +1621,7 @@ class _SubtitleCard extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (showReading && k.reading.isNotEmpty)
+                if (showReading && !isPurePunct && k.reading.isNotEmpty)
                   Text(
                     k.reading,
                     style: TextStyle(
@@ -1617,7 +1644,7 @@ class _SubtitleCard extends StatelessWidget {
                         : Colors.white,
                   ),
                 ),
-                if (showRomaji && k.romaji.isNotEmpty)
+                if (showRomaji && !isPurePunct && k.romaji.isNotEmpty)
                   Text(
                     k.romaji,
                     style: const TextStyle(
@@ -1627,7 +1654,9 @@ class _SubtitleCard extends StatelessWidget {
                       color: Colors.lightBlueAccent,
                     ),
                   ),
-                if (showKotobaMeaning && k.meaning.isNotEmpty)
+                if (showKotobaMeaning &&
+                    !hideInlineMeaning &&
+                    k.meaning.isNotEmpty)
                   Text(
                     k.meaning,
                     textAlign: TextAlign.center,
@@ -2036,7 +2065,6 @@ class _PlayerPageState extends State<PlayerPage> {
       );
       return;
     }
-    // Jika item belum dirender oleh ListView.builder (misal habis lompat menit jauh)
     if (_scrollController.hasClients) {
       final double maxScroll = _scrollController.position.maxScrollExtent;
       final double estOffset = _segments.isNotEmpty
