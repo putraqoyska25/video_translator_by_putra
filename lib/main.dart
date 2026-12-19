@@ -1472,7 +1472,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
 }
 
 // =====================================================================
-// HALAMAN PEMUTAR & PENERJEMAH VIDEO (PLAYER PAGE)
+// HALAMAN PEMUTAR & PENERJEMAH VIDEO (PLAYER PAGE - OPTIMIZED ANTI-LAG)
 // =====================================================================
 class PlayerPage extends StatefulWidget {
   final File initialVideoFile;
@@ -1505,6 +1505,9 @@ class _PlayerPageState extends State<PlayerPage> {
   late File _selectedVideo;
   late String _videoName;
 
+  // ValueNotifier khusus posisi slider/waktu agar VideoPlayer & 149 kartu
+  // kalimat TIDAK ikut di-rebuild setiap 0.08 detik.
+  final ValueNotifier<double> _positionNotifier = ValueNotifier<double>(0.0);
   double _currentPosition = 0.0;
   double _videoDuration = 0.0;
   bool _isDraggingSlider = false;
@@ -1550,6 +1553,7 @@ class _PlayerPageState extends State<PlayerPage> {
     WakelockPlus.disable();
     _videoController?.removeListener(_onVideoTick);
     _videoController?.dispose();
+    _positionNotifier.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -1730,6 +1734,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _videoDuration = controller.value.duration.inMilliseconds / 1000.0;
       _currentPosition = 0.0;
       _sliderValue = 0.0;
+      _positionNotifier.value = 0.0;
       _statusText = 'Video dimuat: $displayName';
     });
 
@@ -1780,7 +1785,20 @@ class _PlayerPageState extends State<PlayerPage> {
 
     final pos = controller.value.position.inMilliseconds / 1000.0;
     final dur = controller.value.duration.inMilliseconds / 1000.0;
-    if ((pos - _currentPosition).abs() < 0.08 && dur == _videoDuration) return;
+
+    // Update hanya garis slider & teks waktu via ValueNotifier (tanpa setState seluruh halaman)
+    if (!_isDraggingSlider) {
+      final clamped = dur > 0 ? pos.clamp(0.0, dur) : 0.0;
+      if ((clamped - _positionNotifier.value).abs() >= 0.08) {
+        _positionNotifier.value = clamped;
+        _sliderValue = clamped;
+      }
+    }
+
+    _currentPosition = pos;
+    if (dur != _videoDuration && dur > 0 && mounted) {
+      setState(() => _videoDuration = dur);
+    }
 
     int foundSeg = -1;
     int foundKotoba = -1;
@@ -1800,13 +1818,11 @@ class _PlayerPageState extends State<PlayerPage> {
     }
 
     final segChanged = foundSeg != _activeIndex;
-    if (mounted) {
+    final kotobaChanged = foundKotoba != _activeKotobaIndex;
+
+    // setState() HANYA dipanggil jika kalimat atau kata aktif benar-benar pindah
+    if ((segChanged || kotobaChanged) && mounted) {
       setState(() {
-        _currentPosition = pos;
-        _videoDuration = dur;
-        if (!_isDraggingSlider) {
-          _sliderValue = dur > 0 ? pos.clamp(0.0, dur) : 0.0;
-        }
         _activeIndex = foundSeg;
         _activeKotobaIndex = foundKotoba;
       });
@@ -1832,6 +1848,7 @@ class _PlayerPageState extends State<PlayerPage> {
     if (controller == null || !controller.value.isInitialized) return;
     final target = (_currentPosition + seconds).clamp(0.0, _videoDuration);
     controller.seekTo(Duration(milliseconds: (target * 1000).round()));
+    _positionNotifier.value = target;
   }
 
   void _scrollToSegment(int index) {
@@ -2059,7 +2076,6 @@ class _PlayerPageState extends State<PlayerPage> {
         final audioBytes = await chunkFile.readAsBytes();
         final base64Audio = base64Encode(audioBytes);
 
-        // Auto-retry tanpa henti sampai berhasil atau tombol Berhenti ditekan
         final chunkSegments = await _sendToGeminiEndlessRetry(
           base64Audio: base64Audio,
           offsetSec: startSec,
@@ -2192,8 +2208,6 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
 
-  /// Loop tanpa henti: jika server sibuk / 429 / jaringan putus, otomatis ulang
-  /// terus-menerus sampai berhasil atau pengguna menekan tombol Berhenti.
   Future<List<SubtitleSegment>> _sendToGeminiEndlessRetry({
     required String base64Audio,
     required double offsetSec,
@@ -2463,7 +2477,6 @@ Aturan ketat:
   Widget build(BuildContext context) {
     final controller = _videoController;
     final hasVideo = controller != null && controller.value.isInitialized;
-    final remaining = (_videoDuration - _sliderValue).clamp(0.0, _videoDuration);
     final bool canResume = _segments.isNotEmpty && !_isComplete;
 
     return Scaffold(
@@ -2495,20 +2508,22 @@ Aturan ketat:
           : null,
       body: Column(
         children: [
-          Container(
-            color: Colors.black,
-            width: double.infinity,
-            height: 205,
-            child: hasVideo
-                ? Center(
-                    child: AspectRatio(
-                      aspectRatio: controller.value.aspectRatio,
-                      child: VideoPlayer(controller),
+          RepaintBoundary(
+            child: Container(
+              color: Colors.black,
+              width: double.infinity,
+              height: 205,
+              child: hasVideo
+                  ? Center(
+                      child: AspectRatio(
+                        aspectRatio: controller.value.aspectRatio,
+                        child: VideoPlayer(controller),
+                      ),
+                    )
+                  : const Center(
+                      child: CircularProgressIndicator(color: Color(0xFFC9A44C)),
                     ),
-                  )
-                : const Center(
-                    child: CircularProgressIndicator(color: Color(0xFFC9A44C)),
-                  ),
+            ),
           ),
           if (hasVideo)
             Container(
@@ -2517,52 +2532,63 @@ Aturan ketat:
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Row(
-                    children: [
-                      Text(
-                        fmtDuration(_sliderValue),
-                        style: const TextStyle(fontSize: 11, color: Colors.white70),
-                      ),
-                      Expanded(
-                        child: SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
-                            trackHeight: 3,
-                            thumbShape: const RoundSliderThumbShape(
-                              enabledThumbRadius: 6,
-                            ),
-                            overlayShape: const RoundSliderOverlayShape(
-                              overlayRadius: 12,
+                  ValueListenableBuilder<double>(
+                    valueListenable: _positionNotifier,
+                    builder: (context, posVal, _) {
+                      final remaining =
+                          (_videoDuration - posVal).clamp(0.0, _videoDuration);
+                      return Row(
+                        children: [
+                          Text(
+                            fmtDuration(posVal),
+                            style: const TextStyle(
+                                fontSize: 11, color: Colors.white70),
+                          ),
+                          Expanded(
+                            child: SliderTheme(
+                              data: SliderTheme.of(context).copyWith(
+                                trackHeight: 3,
+                                thumbShape: const RoundSliderThumbShape(
+                                  enabledThumbRadius: 6,
+                                ),
+                                overlayShape: const RoundSliderOverlayShape(
+                                  overlayRadius: 12,
+                                ),
+                              ),
+                              child: Slider(
+                                activeColor: const Color(0xFFC9A44C),
+                                inactiveColor: Colors.white24,
+                                min: 0.0,
+                                max: _videoDuration > 0 ? _videoDuration : 1.0,
+                                value: posVal.clamp(
+                                  0.0,
+                                  _videoDuration > 0 ? _videoDuration : 1.0,
+                                ),
+                                onChangeStart: (_) {
+                                  _isDraggingSlider = true;
+                                },
+                                onChanged: (val) {
+                                  _sliderValue = val;
+                                  _positionNotifier.value = val;
+                                },
+                                onChangeEnd: (val) {
+                                  controller.seekTo(
+                                    Duration(
+                                        milliseconds: (val * 1000).round()),
+                                  );
+                                  _isDraggingSlider = false;
+                                },
+                              ),
                             ),
                           ),
-                          child: Slider(
-                            activeColor: const Color(0xFFC9A44C),
-                            inactiveColor: Colors.white24,
-                            min: 0.0,
-                            max: _videoDuration > 0 ? _videoDuration : 1.0,
-                            value: _sliderValue.clamp(
-                              0.0,
-                              _videoDuration > 0 ? _videoDuration : 1.0,
-                            ),
-                            onChangeStart: (_) {
-                              setState(() => _isDraggingSlider = true);
-                            },
-                            onChanged: (val) {
-                              setState(() => _sliderValue = val);
-                            },
-                            onChangeEnd: (val) {
-                              controller.seekTo(
-                                Duration(milliseconds: (val * 1000).round()),
-                              );
-                              setState(() => _isDraggingSlider = false);
-                            },
+                          Text(
+                            '-${fmtDuration(remaining)}',
+                            style: const TextStyle(
+                                fontSize: 11, color: Colors.white70),
                           ),
-                        ),
-                      ),
-                      Text(
-                        '-${fmtDuration(remaining)}',
-                        style: const TextStyle(fontSize: 11, color: Colors.white70),
-                      ),
-                    ],
+                        ],
+                      );
+                    },
                   ),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
