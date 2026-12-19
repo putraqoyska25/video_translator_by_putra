@@ -1,7 +1,7 @@
 name: video_translator_by_putra
-description: Offline-cached Japanese video translator with Hiragana, Katakana, Romaji, and per-kotoba meaning.
+description: JP Video Translator by putra
 publish_to: 'none'
-version: 2.3.0+4
+version: 3.1.0+1
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
@@ -9,25 +9,32 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  video_player: ^2.9.2
-  file_picker: ^8.1.2
-  http: ^1.2.2
-  shared_preferences: ^2.3.2
-  path_provider: ^2.1.4
-  ffmpeg_kit_flutter_new: any
-  sherpa_onnx: any
   archive: ^3.6.1
-  wakelock_plus: 1.2.8
+  ffmpeg_kit_flutter_new: ^1.1.0
+  file_picker: ^8.1.4
   flutter_foreground_task: ^8.13.0
-  flutter_local_notifications: ^17.2.4
-
-dependency_overrides:
-  package_info_plus: 8.3.0
+  flutter_local_notifications: ^18.0.1
+  http: ^1.2.2
+  path_provider: ^2.1.5
+  shared_preferences: ^2.3.3
+  sherpa_onnx: ^1.10.34
+  video_player: ^2.9.2
+  wakelock_plus: ^1.2.8
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^4.0.0
+  flutter_lints: ^5.0.0
+  flutter_launcher_icons: ^0.14.3
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/app_icon.png
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "assets/app_icon.png"
+  adaptive_icon_background: "#0B0B0C"
+  adaptive_icon_foreground: "assets/app_icon.png"
