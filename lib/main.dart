@@ -219,6 +219,7 @@ class KotobaItem {
   final String reading;
   final String romaji;
   final String meaning;
+  final String detail; // penjelasan lengkap & arti lain untuk pop-up
   double start;
   double end;
 
@@ -227,6 +228,7 @@ class KotobaItem {
     required this.reading,
     required this.romaji,
     required this.meaning,
+    this.detail = '',
     this.start = 0.0,
     this.end = 0.0,
   });
@@ -237,6 +239,7 @@ class KotobaItem {
       reading: (json['reading'] ?? '').toString(),
       romaji: (json['romaji'] ?? '').toString(),
       meaning: (json['meaning'] ?? '').toString(),
+      detail: (json['detail'] ?? '').toString(),
       start: ((json['start'] ?? 0) as num).toDouble(),
       end: ((json['end'] ?? 0) as num).toDouble(),
     );
@@ -247,6 +250,7 @@ class KotobaItem {
         'reading': reading,
         'romaji': romaji,
         'meaning': meaning,
+        'detail': detail,
         'start': start,
         'end': end,
       };
@@ -2632,40 +2636,24 @@ Kembalikan HANYA JSON array valid tanpa markdown/penjelasan tambahan dengan form
   {
     "start": 0.0,
     "end": 3.5,
-    "japanese": "I never wanted to leave.",
+    "japanese": "All right.",
     "reading": "",
     "romaji": "",
-    "translation": "Aku tidak pernah ingin pergi.",
+    "translation": "Baiklah.",
     "kotoba": [
       {
-        "surface": "I",
+        "surface": "All",
         "reading": "",
         "romaji": "",
-        "meaning": "aku"
+        "meaning": "semua",
+        "detail": "• semua / seluruh (all people)\\n• sangat / sepenuhnya (all alone)"
       },
       {
-        "surface": "never",
+        "surface": "right",
         "reading": "",
         "romaji": "",
-        "meaning": "tidak pernah"
-      },
-      {
-        "surface": "wanted",
-        "reading": "",
-        "romaji": "",
-        "meaning": "ingin"
-      },
-      {
-        "surface": "to",
-        "reading": "",
-        "romaji": "",
-        "meaning": "untuk"
-      },
-      {
-        "surface": "leave",
-        "reading": "",
-        "romaji": "",
-        "meaning": "pergi"
+        "meaning": "baik",
+        "detail": "• kanan (arah: turn right)\\n• benar / tepat (that's right)\\n• hak (human rights)\\n• baik / oke (dalam frasa 'all right')"
       }
     ]
   }
@@ -2676,7 +2664,9 @@ Aturan ketat:
 - WAJIB PECAH MENJADI KALIMAT PENDEK: setiap 1 kalimat atau jeda napas menjadi 1 item JSON terpisah (durasi ideal 2-7 detik, maksimal 8 detik per item).
 - "japanese" diisi teks asli kalimat bahasa Inggris lengkap.
 - "reading" dan "romaji" dikosongkan ("").
-- "kotoba" berisi SEMUA kata bahasa Inggris dalam kalimat secara berurutan dari awal sampai akhir beserta arti bahasa Indonesia yang singkat dan natural.
+- "kotoba" berisi SEMUA kata bahasa Inggris dalam kalimat secara berurutan dari awal sampai akhir.
+- "meaning" WAJIB sangat singkat (1-2 kata) dan HANYA arti yang paling sesuai dengan konteks kalimat tersebut.
+- "detail" WAJIB menjelaskan rincian kata tersebut secara lengkap dalam bahasa Indonesia: jika kata memiliki banyak arti (polisemi), tampilkan semua arti umumnya dalam poin-poin singkat dipisahkan dengan "\\n".
 ''';
     }
 
@@ -2691,16 +2681,17 @@ Kembalikan HANYA JSON array valid tanpa markdown/penjelasan tambahan dengan form
   {
     "start": 0.0,
     "end": 3.5,
-    "japanese": "言われたくない！",
-    "reading": "いわれたくない！",
-    "romaji": "iwaretakunai!",
-    "translation": "Aku tidak mau dibilang begitu!",
+    "japanese": "何をしてるの？",
+    "reading": "なにをしてるの？",
+    "romaji": "nani o shiteru no?",
+    "translation": "Sedang melakukan apa?",
     "kotoba": [
       {
-        "surface": "言われたくない",
-        "reading": "いわれたくない",
-        "romaji": "iwaretakunai",
-        "meaning": "tidak mau dibilang"
+        "surface": "して",
+        "reading": "して",
+        "romaji": "shite",
+        "meaning": "melakukan",
+        "detail": "Bentuk -te dari する (suru).\\n• melakukan / berbuat\\n• membuat / menjadikan\\n• memakai / mengenakan (aksesoris)"
       }
     ]
   }
@@ -2712,7 +2703,8 @@ Aturan ketat:
 - "japanese" harus berupa kalimat lengkap sesuai ucapan asli.
 - "kotoba" WAJIB berisi 100% semua kata dan partikel dari "japanese" secara berurutan dari awal sampai akhir kalimat. DILARANG meringkas, DILARANG hanya memilih kata kunci, dan DILARANG melompati partikel (が, を, に, は, も, で, の, から) atau kata kerja/akhiran. Jika semua "surface" di "kotoba" digabungkan, hasilnya harus sama persis dengan teks "japanese".
 - "reading" harus berupa Hiragana atau Katakana sesuai bacaan aslinya.
-- Pecah "kotoba" berurutan beserta arti bahasa Indonesia yang natural.
+- "meaning" WAJIB sangat singkat (1-3 kata) dan HANYA arti yang paling sesuai dengan konteks kalimat tersebut.
+- "detail" WAJIB menjelaskan rincian kotoba secara lengkap dalam bahasa Indonesia: sebutkan bentuk dasar/kamus jika merupakan kata kerja/sifat yang terkonjugasi, serta tampilkan semua arti lain yang umum dipakai dalam poin-poin singkat dipisahkan dengan "\\n".
 ''';
   }
 
@@ -2819,43 +2811,87 @@ Aturan ketat:
     final bool isEn = _sourceLang == 'en';
     showModalBottomSheet(
       context: context,
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF1A1814),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (!isEn && k.reading.isNotEmpty) ...[
-              Text(
-                k.reading,
-                style: const TextStyle(fontSize: 15, color: Color(0xFFE2C275)),
-              ),
-              const SizedBox(height: 2),
-            ],
-            Text(
-              k.surface,
-              style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
-            ),
-            if (!isEn && k.romaji.isNotEmpty)
-              Text(
-                k.romaji,
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontStyle: FontStyle.italic,
-                  color: Colors.lightBlueAccent,
+      builder: (ctx) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(ctx).size.height * 0.65,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (!isEn && k.reading.isNotEmpty) ...[
+                  Text(
+                    k.reading,
+                    style:
+                        const TextStyle(fontSize: 15, color: Color(0xFFE2C275)),
+                  ),
+                  const SizedBox(height: 2),
+                ],
+                Text(
+                  k.surface,
+                  style: const TextStyle(
+                      fontSize: 28, fontWeight: FontWeight.bold),
                 ),
-              ),
-            const Divider(height: 20, color: Colors.white24),
-            Text(
-              k.meaning,
-              style: const TextStyle(fontSize: 17, color: Colors.white),
+                if (!isEn && k.romaji.isNotEmpty)
+                  Text(
+                    k.romaji,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontStyle: FontStyle.italic,
+                      color: Colors.lightBlueAccent,
+                    ),
+                  ),
+                const Divider(height: 20, color: Colors.white24),
+                const Text(
+                  'Arti di kalimat ini:',
+                  style: TextStyle(fontSize: 12, color: Colors.white54),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  k.meaning,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFFF3D88B),
+                  ),
+                ),
+                if (k.detail.trim().isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Detail & Arti Lainnya:',
+                    style: TextStyle(fontSize: 12, color: Colors.white54),
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF12110E),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.white10),
+                    ),
+                    child: Text(
+                      k.detail.trim(),
+                      style: const TextStyle(
+                        fontSize: 14,
+                        height: 1.5,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
+              ],
             ),
-            const SizedBox(height: 8),
-          ],
+          ),
         ),
       ),
     );
