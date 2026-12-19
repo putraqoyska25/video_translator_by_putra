@@ -2785,7 +2785,7 @@ Aturan ketat:
                                 seg.kotoba.isNotEmpty
                                     ? Wrap(
                                         spacing: 2,
-                                        runSpacing: 1.5,
+                                        runSpacing: 0.5,
                                         children: List.generate(
                                             seg.kotoba.length, (kIdx) {
                                           final k = seg.kotoba[kIdx];
@@ -2797,7 +2797,7 @@ Aturan ketat:
                                               padding:
                                                   const EdgeInsets.symmetric(
                                                 horizontal: 1.5,
-                                                vertical: 0.5,
+                                                vertical: 0.0,
                                               ),
                                               decoration: BoxDecoration(
                                                 color: isWordActive
@@ -2816,7 +2816,7 @@ Aturan ketat:
                                                       k.reading,
                                                       style: TextStyle(
                                                         fontSize: 8,
-                                                        height: 1.0,
+                                                        height: 0.92,
                                                         color: isWordActive
                                                             ? const Color(
                                                                 0xFFF7E3A3)
@@ -2830,7 +2830,7 @@ Aturan ketat:
                                                     k.surface,
                                                     style: TextStyle(
                                                       fontSize: 13,
-                                                      height: 1.05,
+                                                      height: 0.95,
                                                       fontWeight: isWordActive
                                                           ? FontWeight.w900
                                                           : FontWeight.bold,
@@ -2846,7 +2846,7 @@ Aturan ketat:
                                                       k.romaji,
                                                       style: const TextStyle(
                                                         fontSize: 8,
-                                                        height: 1.0,
+                                                        height: 0.92,
                                                         fontStyle:
                                                             FontStyle.italic,
                                                         color: Colors
@@ -2861,7 +2861,7 @@ Aturan ketat:
                                                           TextAlign.center,
                                                       style: TextStyle(
                                                         fontSize: 8,
-                                                        height: 1.0,
+                                                        height: 0.92,
                                                         color: isWordActive
                                                             ? const Color(
                                                                 0xFFF3D88B)
