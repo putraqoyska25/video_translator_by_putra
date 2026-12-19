@@ -1472,7 +1472,184 @@ class _HomeShellPageState extends State<HomeShellPage> {
 }
 
 // =====================================================================
-// HALAMAN PEMUTAR & PENERJEMAH VIDEO (PLAYER PAGE - OPTIMIZED ANTI-LAG)
+// KOMPONEN KARTU SUBTITLE TERISOLASI (HANYA KARTU AKTIF YANG DI-REBUILD)
+// =====================================================================
+class _SubtitleCard extends StatelessWidget {
+  final int index;
+  final SubtitleSegment seg;
+  final ValueNotifier<int> activeSegNotifier;
+  final ValueNotifier<int> activeKotobaNotifier;
+  final bool showReading;
+  final bool showRomaji;
+  final bool showKotobaMeaning;
+  final VoidCallback onTapCard;
+  final ValueChanged<KotobaItem> onTapKotoba;
+
+  const _SubtitleCard({
+    super.key,
+    required this.index,
+    required this.seg,
+    required this.activeSegNotifier,
+    required this.activeKotobaNotifier,
+    required this.showReading,
+    required this.showRomaji,
+    required this.showKotobaMeaning,
+    required this.onTapCard,
+    required this.onTapKotoba,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: activeSegNotifier,
+      builder: (context, activeSegIdx, _) {
+        final isActive = index == activeSegIdx;
+        return RepaintBoundary(
+          child: Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 7),
+            padding: const EdgeInsets.symmetric(
+              horizontal: 9,
+              vertical: 7,
+            ),
+            decoration: BoxDecoration(
+              color: isActive
+                  ? const Color(0xFF211C13)
+                  : const Color(0xFF151517),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: isActive
+                    ? const Color(0xFFC9A44C)
+                    : Colors.white10,
+                width: isActive ? 1.4 : 1.0,
+              ),
+            ),
+            child: InkWell(
+              onTap: onTapCard,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${fmtDuration(seg.start)} - ${fmtDuration(seg.end)}',
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      color: isActive
+                          ? const Color(0xFFF3D88B)
+                          : Colors.white38,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  seg.kotoba.isNotEmpty
+                      ? (isActive
+                          ? ValueListenableBuilder<int>(
+                              valueListenable: activeKotobaNotifier,
+                              builder: (context, activeKotobaIdx, _) =>
+                                  _buildKotobaWrap(activeKotobaIdx, true),
+                            )
+                          : _buildKotobaWrap(-1, false))
+                      : Text(
+                          seg.japanese,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                  const SizedBox(height: 5),
+                  Text(
+                    seg.translation,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: Colors.white70,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildKotobaWrap(int activeKotobaIdx, bool isSegActive) {
+    return Wrap(
+      spacing: 2,
+      runSpacing: 0.5,
+      children: List.generate(seg.kotoba.length, (kIdx) {
+        final k = seg.kotoba[kIdx];
+        final isWordActive = isSegActive && kIdx == activeKotobaIdx;
+        return GestureDetector(
+          onTap: () => onTapKotoba(k),
+          child: Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 1.5,
+              vertical: 0.0,
+            ),
+            decoration: BoxDecoration(
+              color: isWordActive
+                  ? const Color(0xFFC9A44C).withOpacity(0.28)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (showReading && k.reading.isNotEmpty)
+                  Text(
+                    k.reading,
+                    style: TextStyle(
+                      fontSize: 8,
+                      height: 0.92,
+                      color: isWordActive
+                          ? const Color(0xFFF7E3A3)
+                          : const Color(0xFFE2C275).withOpacity(0.85),
+                    ),
+                  ),
+                Text(
+                  k.surface,
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 0.95,
+                    fontWeight:
+                        isWordActive ? FontWeight.w900 : FontWeight.bold,
+                    color: isWordActive
+                        ? const Color(0xFFF7E3A3)
+                        : Colors.white,
+                  ),
+                ),
+                if (showRomaji && k.romaji.isNotEmpty)
+                  Text(
+                    k.romaji,
+                    style: const TextStyle(
+                      fontSize: 8,
+                      height: 0.92,
+                      fontStyle: FontStyle.italic,
+                      color: Colors.lightBlueAccent,
+                    ),
+                  ),
+                if (showKotobaMeaning && k.meaning.isNotEmpty)
+                  Text(
+                    k.meaning,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 8,
+                      height: 0.92,
+                      color: isWordActive
+                          ? const Color(0xFFF3D88B)
+                          : const Color(0xFFD4BC82).withOpacity(0.9),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      }),
+    );
+  }
+}
+
+// =====================================================================
+// HALAMAN PEMUTAR & PENERJEMAH VIDEO (LAZY LISTVIEW + ISOLATED CARDS)
 // =====================================================================
 class PlayerPage extends StatefulWidget {
   final File initialVideoFile;
@@ -1505,17 +1682,16 @@ class _PlayerPageState extends State<PlayerPage> {
   late File _selectedVideo;
   late String _videoName;
 
-  // ValueNotifier khusus posisi slider/waktu agar VideoPlayer & 149 kartu
-  // kalimat TIDAK ikut di-rebuild setiap 0.08 detik.
+  // ValueNotifier terpisah: tidak pernah memicu setState() seluruh halaman saat video berjalan
   final ValueNotifier<double> _positionNotifier = ValueNotifier<double>(0.0);
+  final ValueNotifier<int> _activeSegNotifier = ValueNotifier<int>(-1);
+  final ValueNotifier<int> _activeKotobaNotifier = ValueNotifier<int>(-1);
+
   double _currentPosition = 0.0;
   double _videoDuration = 0.0;
   bool _isDraggingSlider = false;
   double _sliderValue = 0.0;
   double _playbackSpeed = 1.0;
-
-  int _activeIndex = -1;
-  int _activeKotobaIndex = -1;
 
   List<SubtitleSegment> _segments = [];
   bool _isComplete = false;
@@ -1554,6 +1730,8 @@ class _PlayerPageState extends State<PlayerPage> {
     _videoController?.removeListener(_onVideoTick);
     _videoController?.dispose();
     _positionNotifier.dispose();
+    _activeSegNotifier.dispose();
+    _activeKotobaNotifier.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -1786,7 +1964,6 @@ class _PlayerPageState extends State<PlayerPage> {
     final pos = controller.value.position.inMilliseconds / 1000.0;
     final dur = controller.value.duration.inMilliseconds / 1000.0;
 
-    // Update hanya garis slider & teks waktu via ValueNotifier (tanpa setState seluruh halaman)
     if (!_isDraggingSlider) {
       final clamped = dur > 0 ? pos.clamp(0.0, dur) : 0.0;
       if ((clamped - _positionNotifier.value).abs() >= 0.08) {
@@ -1817,19 +1994,15 @@ class _PlayerPageState extends State<PlayerPage> {
       }
     }
 
-    final segChanged = foundSeg != _activeIndex;
-    final kotobaChanged = foundKotoba != _activeKotobaIndex;
-
-    // setState() HANYA dipanggil jika kalimat atau kata aktif benar-benar pindah
-    if ((segChanged || kotobaChanged) && mounted) {
-      setState(() {
-        _activeIndex = foundSeg;
-        _activeKotobaIndex = foundKotoba;
-      });
+    final segChanged = foundSeg != _activeSegNotifier.value;
+    if (foundKotoba != _activeKotobaNotifier.value) {
+      _activeKotobaNotifier.value = foundKotoba;
     }
-
-    if (segChanged && _autoScroll && foundSeg >= 0) {
-      _scrollToSegment(foundSeg);
+    if (segChanged) {
+      _activeSegNotifier.value = foundSeg;
+      if (_autoScroll && foundSeg >= 0) {
+        _scrollToSegment(foundSeg);
+      }
     }
   }
 
@@ -1853,15 +2026,40 @@ class _PlayerPageState extends State<PlayerPage> {
 
   void _scrollToSegment(int index) {
     final key = _itemKeys[index];
-    if (key == null) return;
-    final ctx = key.currentContext;
-    if (ctx == null) return;
-    Scrollable.ensureVisible(
-      ctx,
-      duration: const Duration(milliseconds: 280),
-      curve: Curves.easeOutCubic,
-      alignment: 0.2,
-    );
+    final ctx = key?.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+        alignment: 0.18,
+      );
+      return;
+    }
+    // Jika item belum dirender oleh ListView.builder (misal habis lompat menit jauh)
+    if (_scrollController.hasClients) {
+      final double maxScroll = _scrollController.position.maxScrollExtent;
+      final double estOffset = _segments.isNotEmpty
+          ? (index / _segments.length) * maxScroll
+          : 0.0;
+      _scrollController
+          .animateTo(
+        estOffset.clamp(0.0, maxScroll),
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+      )
+          .then((_) {
+        final ctx2 = _itemKeys[index]?.currentContext;
+        if (ctx2 != null && ctx2.mounted) {
+          Scrollable.ensureVisible(
+            ctx2,
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            alignment: 0.18,
+          );
+        }
+      });
+    }
   }
 
   Future<double> _getMediaDurationSeconds(String path) async {
@@ -2498,12 +2696,19 @@ Aturan ketat:
           ),
         ],
       ),
-      floatingActionButton: (_segments.isNotEmpty && _activeIndex >= 0)
-          ? FloatingActionButton.small(
-              backgroundColor: const Color(0xFFC9A44C),
-              onPressed: () => _scrollToSegment(_activeIndex),
-              tooltip: 'Ke Posisi Video',
-              child: const Icon(Icons.my_location, color: Color(0xFF0B0B0C)),
+      floatingActionButton: _segments.isNotEmpty
+          ? ValueListenableBuilder<int>(
+              valueListenable: _activeSegNotifier,
+              builder: (context, activeIdx, _) {
+                if (activeIdx < 0) return const SizedBox.shrink();
+                return FloatingActionButton.small(
+                  backgroundColor: const Color(0xFFC9A44C),
+                  onPressed: () => _scrollToSegment(activeIdx),
+                  tooltip: 'Ke Posisi Video',
+                  child:
+                      const Icon(Icons.my_location, color: Color(0xFF0B0B0C)),
+                );
+              },
             )
           : null,
       body: Column(
@@ -2760,170 +2965,33 @@ Aturan ketat:
                       style: TextStyle(color: Colors.white38, fontSize: 13),
                     ),
                   )
-                : SingleChildScrollView(
+                : ListView.builder(
                     controller: _scrollController,
                     padding: const EdgeInsets.fromLTRB(10, 6, 10, 80),
-                    child: Column(
-                      children: List.generate(_segments.length, (index) {
-                        final seg = _segments[index];
-                        final isActive = index == _activeIndex;
-
-                        return Container(
-                          key: _itemKeys[index],
-                          width: double.infinity,
-                          margin: const EdgeInsets.only(bottom: 7),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 9,
-                            vertical: 7,
-                          ),
-                          decoration: BoxDecoration(
-                            color: isActive
-                                ? const Color(0xFF211C13)
-                                : const Color(0xFF151517),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: isActive
-                                  ? const Color(0xFFC9A44C)
-                                  : Colors.white10,
-                              width: isActive ? 1.4 : 1.0,
-                            ),
-                          ),
-                          child: InkWell(
-                            onTap: () {
-                              controller?.seekTo(
-                                Duration(
-                                    milliseconds: (seg.start * 1000).round()),
-                              );
-                            },
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '${fmtDuration(seg.start)} - ${fmtDuration(seg.end)}',
-                                  style: TextStyle(
-                                    fontSize: 9.5,
-                                    color: isActive
-                                        ? const Color(0xFFF3D88B)
-                                        : Colors.white38,
-                                  ),
-                                ),
-                                const SizedBox(height: 3),
-                                seg.kotoba.isNotEmpty
-                                    ? Wrap(
-                                        spacing: 2,
-                                        runSpacing: 0.5,
-                                        children: List.generate(
-                                            seg.kotoba.length, (kIdx) {
-                                          final k = seg.kotoba[kIdx];
-                                          final isWordActive = isActive &&
-                                              kIdx == _activeKotobaIndex;
-                                          return GestureDetector(
-                                            onTap: () => _showKotobaDetail(k),
-                                            child: Container(
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                horizontal: 1.5,
-                                                vertical: 0.0,
-                                              ),
-                                              decoration: BoxDecoration(
-                                                color: isWordActive
-                                                    ? const Color(0xFFC9A44C)
-                                                        .withOpacity(0.28)
-                                                    : Colors.transparent,
-                                                borderRadius:
-                                                    BorderRadius.circular(4),
-                                              ),
-                                              child: Column(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  if (_showReading &&
-                                                      k.reading.isNotEmpty)
-                                                    Text(
-                                                      k.reading,
-                                                      style: TextStyle(
-                                                        fontSize: 8,
-                                                        height: 0.92,
-                                                        color: isWordActive
-                                                            ? const Color(
-                                                                0xFFF7E3A3)
-                                                            : const Color(
-                                                                    0xFFE2C275)
-                                                                .withOpacity(
-                                                                    0.85),
-                                                      ),
-                                                    ),
-                                                  Text(
-                                                    k.surface,
-                                                    style: TextStyle(
-                                                      fontSize: 13,
-                                                      height: 0.95,
-                                                      fontWeight: isWordActive
-                                                          ? FontWeight.w900
-                                                          : FontWeight.bold,
-                                                      color: isWordActive
-                                                          ? const Color(
-                                                              0xFFF7E3A3)
-                                                          : Colors.white,
-                                                    ),
-                                                  ),
-                                                  if (_showRomaji &&
-                                                      k.romaji.isNotEmpty)
-                                                    Text(
-                                                      k.romaji,
-                                                      style: const TextStyle(
-                                                        fontSize: 8,
-                                                        height: 0.92,
-                                                        fontStyle:
-                                                            FontStyle.italic,
-                                                        color: Colors
-                                                            .lightBlueAccent,
-                                                      ),
-                                                    ),
-                                                  if (_showKotobaMeaning &&
-                                                      k.meaning.isNotEmpty)
-                                                    Text(
-                                                      k.meaning,
-                                                      textAlign:
-                                                          TextAlign.center,
-                                                      style: TextStyle(
-                                                        fontSize: 8,
-                                                        height: 0.92,
-                                                        color: isWordActive
-                                                            ? const Color(
-                                                                0xFFF3D88B)
-                                                            : const Color(
-                                                                    0xFFD4BC82)
-                                                                .withOpacity(
-                                                                    0.9),
-                                                      ),
-                                                    ),
-                                                ],
-                                              ),
-                                            ),
-                                          );
-                                        }),
-                                      )
-                                    : Text(
-                                        seg.japanese,
-                                        style: const TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                const SizedBox(height: 5),
-                                Text(
-                                  seg.translation,
-                                  style: const TextStyle(
-                                    fontSize: 12.5,
-                                    color: Colors.white70,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      }),
-                    ),
+                    cacheExtent: 250,
+                    itemCount: _segments.length,
+                    itemBuilder: (context, index) {
+                      final seg = _segments[index];
+                      final key =
+                          _itemKeys.putIfAbsent(index, () => GlobalKey());
+                      return _SubtitleCard(
+                        key: key,
+                        index: index,
+                        seg: seg,
+                        activeSegNotifier: _activeSegNotifier,
+                        activeKotobaNotifier: _activeKotobaNotifier,
+                        showReading: _showReading,
+                        showRomaji: _showRomaji,
+                        showKotobaMeaning: _showKotobaMeaning,
+                        onTapCard: () {
+                          controller?.seekTo(
+                            Duration(
+                                milliseconds: (seg.start * 1000).round()),
+                          );
+                        },
+                        onTapKotoba: _showKotobaDetail,
+                      );
+                    },
                   ),
           ),
         ],
