@@ -10,7 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   archive: ^3.6.1
-  ffmpeg_kit_flutter_new: ^1.1.0
+  ffmpeg_kit_flutter_new: 1.1.0
   file_picker: ^8.1.4
   flutter_foreground_task: ^8.13.0
   flutter_local_notifications: ^18.0.1
@@ -30,6 +30,7 @@ dev_dependencies:
 dependency_overrides:
   package_info_plus: 8.1.2
   wakelock_plus: 1.2.8
+  ffmpeg_kit_flutter_new: 1.1.0
 
 flutter:
   uses-material-design: true
