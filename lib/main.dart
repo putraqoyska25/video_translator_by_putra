@@ -146,6 +146,7 @@ class TranslatedVideoRecord {
   final String videoName;
   final String cacheFileName;
   final String? folderId;
+  final String sourceLang; // 'ja' atau 'en'
   final int segmentCount;
   final int completedChunks;
   final double durationSec;
@@ -158,6 +159,7 @@ class TranslatedVideoRecord {
     required this.videoName,
     required this.cacheFileName,
     this.folderId,
+    this.sourceLang = 'ja',
     required this.segmentCount,
     this.completedChunks = 0,
     required this.durationSec,
@@ -172,6 +174,7 @@ class TranslatedVideoRecord {
         videoName: (json['videoName'] ?? '').toString(),
         cacheFileName: (json['cacheFileName'] ?? '').toString(),
         folderId: json['folderId']?.toString(),
+        sourceLang: (json['sourceLang'] ?? 'ja').toString(),
         segmentCount: (json['segmentCount'] ?? 0) as int,
         completedChunks: (json['completedChunks'] ?? 0) as int,
         durationSec: ((json['durationSec'] ?? 0) as num).toDouble(),
@@ -185,6 +188,7 @@ class TranslatedVideoRecord {
         'videoName': videoName,
         'cacheFileName': cacheFileName,
         'folderId': folderId,
+        'sourceLang': sourceLang,
         'segmentCount': segmentCount,
         'completedChunks': completedChunks,
         'durationSec': durationSec,
@@ -199,6 +203,7 @@ class TranslatedVideoRecord {
       videoName: videoName,
       cacheFileName: cacheFileName,
       folderId: clearFolder ? null : (folderId ?? this.folderId),
+      sourceLang: sourceLang,
       segmentCount: segmentCount,
       completedChunks: completedChunks,
       durationSec: durationSec,
@@ -492,40 +497,88 @@ class _HomeShellPageState extends State<HomeShellPage> {
     setState(() {
       _isDownloadingModel = true;
       _modelDownloadProgress = 0.0;
-      _modelStatusText = 'Menghubungkan ke server model...';
+      _modelStatusText = 'Menghubungkan ke server GitHub...';
     });
 
+    final doc = await getApplicationDocumentsDirectory();
+    final archivePath = '${doc.path}/whisper_tiny.tar.bz2';
+    final archiveFile = File(archivePath);
+    const int maxAttempts = 3;
+    Object? lastError;
+
     try {
-      final doc = await getApplicationDocumentsDirectory();
-      final archivePath = '${doc.path}/whisper_tiny.tar.bz2';
-      final archiveFile = File(archivePath);
+      bool downloaded = false;
+      for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+        http.Client? client;
+        IOSink? sink;
+        try {
+          if (await archiveFile.exists()) {
+            await archiveFile.delete();
+          }
+          if (mounted) {
+            setState(() {
+              _modelDownloadProgress = 0.0;
+              _modelStatusText = attempt == 1
+                  ? 'Menghubungkan ke server GitHub...'
+                  : 'Mencoba ulang ($attempt/$maxAttempts)...';
+            });
+          }
 
-      final client = http.Client();
-      final req = http.Request('GET', Uri.parse(_whisperArchiveUrl));
-      final res = await client.send(req);
+          client = http.Client();
+          final req = http.Request('GET', Uri.parse(_whisperArchiveUrl));
+          final res =
+              await client.send(req).timeout(const Duration(seconds: 30));
 
-      if (res.statusCode != 200) {
-        throw Exception('Gagal mengunduh model (${res.statusCode})');
-      }
+          if (res.statusCode != 200) {
+            throw Exception('HTTP ${res.statusCode} dari server GitHub');
+          }
 
-      final totalBytes = res.contentLength ?? 0;
-      int received = 0;
-      final sink = archiveFile.openWrite();
+          final totalBytes = res.contentLength ?? 0;
+          int received = 0;
+          sink = archiveFile.openWrite();
 
-      await for (final chunk in res.stream) {
-        sink.add(chunk);
-        received += chunk.length;
-        if (totalBytes > 0 && mounted) {
-          setState(() {
-            _modelDownloadProgress = received / totalBytes;
-            final mb = (received / (1024 * 1024)).toStringAsFixed(1);
-            final totalMb = (totalBytes / (1024 * 1024)).toStringAsFixed(1);
-            _modelStatusText = 'Mengunduh $mb / $totalMb MB...';
-          });
+          await for (final chunk
+              in res.stream.timeout(const Duration(seconds: 30))) {
+            sink.add(chunk);
+            received += chunk.length;
+            if (totalBytes > 0 && mounted) {
+              setState(() {
+                _modelDownloadProgress = received / totalBytes;
+                final mb = (received / (1024 * 1024)).toStringAsFixed(1);
+                final totalMb = (totalBytes / (1024 * 1024)).toStringAsFixed(1);
+                _modelStatusText = 'Mengunduh $mb / $totalMb MB...';
+              });
+            }
+          }
+
+          await sink.flush();
+          await sink.close();
+          sink = null;
+          client.close();
+          client = null;
+          downloaded = true;
+          break;
+        } catch (e) {
+          lastError = e;
+          await sink?.close();
+          client?.close();
+          if (attempt < maxAttempts) {
+            if (mounted) {
+              setState(() {
+                _modelStatusText =
+                    'Koneksi lambat/terputus. Mengulang dlm 3 detik...';
+              });
+            }
+            await Future.delayed(const Duration(seconds: 3));
+          }
         }
       }
-      await sink.close();
-      client.close();
+
+      if (!downloaded) {
+        throw Exception(
+          'Gagal setelah $maxAttempts percobaan ($lastError). Coba ganti jaringan/Wi-Fi atau ulangi nanti.',
+        );
+      }
 
       if (mounted) {
         setState(() {
@@ -552,6 +605,9 @@ class _HomeShellPageState extends State<HomeShellPage> {
       await _checkOfflineModel();
       _showSnack('Model offline Whisper Tiny berhasil dipasang!');
     } catch (e) {
+      if (await archiveFile.exists()) {
+        await archiveFile.delete();
+      }
       if (mounted) {
         setState(() {
           _modelStatusText = 'Gagal mengunduh: $e';
@@ -589,6 +645,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
           initialVideoFile: File(result.files.single.path!),
           initialVideoName: result.files.single.name,
           initialFolderId: _tabIndex == 1 ? _selectedFolderId : null,
+          initialSourceLang: 'ja',
         ),
       ),
     );
@@ -609,6 +666,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
           initialVideoFile: file,
           initialVideoName: rec.videoName,
           initialFolderId: rec.folderId,
+          initialSourceLang: rec.sourceLang,
         ),
       ),
     );
@@ -733,7 +791,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
           autofocus: true,
           decoration: const InputDecoration(
             border: OutlineInputBorder(),
-            hintText: 'Contoh: benkyo / Anime Tsuritama',
+            hintText: 'Contoh: benkyo / English Video',
           ),
         ),
         actions: [
@@ -946,6 +1004,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
 
   Widget _buildVideoCard(TranslatedVideoRecord rec) {
     final isSelected = _selectedPaths.contains(rec.videoPath);
+    final langBadge = rec.sourceLang == 'en' ? 'EN→ID' : 'JP→ID';
     return Card(
       color: isSelected ? const Color(0xFF262115) : const Color(0xFF151517),
       margin: const EdgeInsets.only(bottom: 10),
@@ -1002,9 +1061,35 @@ class _HomeShellPageState extends State<HomeShellPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      fmtDateShort(rec.updatedAt),
-                      style: const TextStyle(fontSize: 11, color: Colors.white54),
+                    Row(
+                      children: [
+                        Text(
+                          fmtDateShort(rec.updatedAt),
+                          style: const TextStyle(
+                              fontSize: 11, color: Colors.white54),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 5, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: rec.sourceLang == 'en'
+                                ? Colors.blueGrey.shade800
+                                : const Color(0xFF3A311A),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            langBadge,
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.bold,
+                              color: rec.sourceLang == 'en'
+                                  ? Colors.lightBlueAccent
+                                  : const Color(0xFFF3D88B),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 2),
                     Text(
@@ -1117,7 +1202,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
                     ),
                     SizedBox(height: 3),
                     Text(
-                      'Pilih video Jepang/anime dari galeri HP',
+                      'Pilih video Jepang atau Inggris dari galeri HP',
                       style: TextStyle(fontSize: 12, color: Color(0xFF261F0E)),
                     ),
                   ],
@@ -1148,8 +1233,12 @@ class _HomeShellPageState extends State<HomeShellPage> {
                 child: Text(
                   _modelReady
                       ? 'Alignment: Offline (Whisper Tiny siap)'
-                      : 'Alignment: Linear (model offline belum diunduh)',
+                      : (_isDownloadingModel
+                          ? _modelStatusText
+                          : 'Alignment: Linear (model offline belum diunduh)'),
                   style: const TextStyle(fontSize: 12, color: Colors.white70),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               if (!_modelReady && !_isDownloadingModel)
@@ -1477,6 +1566,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
 class _SubtitleCard extends StatelessWidget {
   final int index;
   final SubtitleSegment seg;
+  final String sourceLang; // 'ja' atau 'en'
   final ValueNotifier<int> activeSegNotifier;
   final ValueNotifier<int> activeKotobaNotifier;
   final bool showReading;
@@ -1489,6 +1579,7 @@ class _SubtitleCard extends StatelessWidget {
     super.key,
     required this.index,
     required this.seg,
+    required this.sourceLang,
     required this.activeSegNotifier,
     required this.activeKotobaNotifier,
     required this.showReading,
@@ -1513,7 +1604,7 @@ class _SubtitleCard extends StatelessWidget {
       return true;
     }
 
-    if (m.startsWith('partikel')) {
+    if (sourceLang == 'ja' && m.startsWith('partikel')) {
       return true;
     }
 
@@ -1594,9 +1685,10 @@ class _SubtitleCard extends StatelessWidget {
   }
 
   Widget _buildKotobaWrap(int activeKotobaIdx, bool isSegActive) {
+    final bool isEn = sourceLang == 'en';
     return Wrap(
-      spacing: 2,
-      runSpacing: 0.5,
+      spacing: isEn ? 4 : 2,
+      runSpacing: isEn ? 2 : 0.5,
       children: List.generate(seg.kotoba.length, (kIdx) {
         final k = seg.kotoba[kIdx];
         final isWordActive = isSegActive && kIdx == activeKotobaIdx;
@@ -1609,8 +1701,8 @@ class _SubtitleCard extends StatelessWidget {
           onTap: () => onTapKotoba(k),
           child: Container(
             padding: const EdgeInsets.symmetric(
-              horizontal: 1.5,
-              vertical: 0.0,
+              horizontal: 2.0,
+              vertical: 0.5,
             ),
             decoration: BoxDecoration(
               color: isWordActive
@@ -1621,7 +1713,7 @@ class _SubtitleCard extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (showReading && !isPurePunct && k.reading.isNotEmpty)
+                if (!isEn && showReading && !isPurePunct && k.reading.isNotEmpty)
                   Text(
                     k.reading,
                     style: TextStyle(
@@ -1635,8 +1727,8 @@ class _SubtitleCard extends StatelessWidget {
                 Text(
                   k.surface,
                   style: TextStyle(
-                    fontSize: 13,
-                    height: 0.95,
+                    fontSize: isEn ? 13.5 : 13,
+                    height: 0.98,
                     fontWeight:
                         isWordActive ? FontWeight.w900 : FontWeight.bold,
                     color: isWordActive
@@ -1644,7 +1736,7 @@ class _SubtitleCard extends StatelessWidget {
                         : Colors.white,
                   ),
                 ),
-                if (showRomaji && !isPurePunct && k.romaji.isNotEmpty)
+                if (!isEn && showRomaji && !isPurePunct && k.romaji.isNotEmpty)
                   Text(
                     k.romaji,
                     style: const TextStyle(
@@ -1661,8 +1753,8 @@ class _SubtitleCard extends StatelessWidget {
                     k.meaning,
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      fontSize: 8,
-                      height: 0.92,
+                      fontSize: 8.5,
+                      height: 0.95,
                       color: isWordActive
                           ? const Color(0xFFF3D88B)
                           : const Color(0xFFD4BC82).withOpacity(0.9),
@@ -1678,18 +1770,20 @@ class _SubtitleCard extends StatelessWidget {
 }
 
 // =====================================================================
-// HALAMAN PEMUTAR & PENERJEMAH VIDEO (LAZY LISTVIEW + ISOLATED CARDS)
+// HALAMAN PEMUTAR & PENERJEMAH VIDEO (JP & EN + LAZY LISTVIEW)
 // =====================================================================
 class PlayerPage extends StatefulWidget {
   final File initialVideoFile;
   final String initialVideoName;
   final String? initialFolderId;
+  final String initialSourceLang;
 
   const PlayerPage({
     super.key,
     required this.initialVideoFile,
     required this.initialVideoName,
     this.initialFolderId,
+    this.initialSourceLang = 'ja',
   });
 
   @override
@@ -1710,8 +1804,8 @@ class _PlayerPageState extends State<PlayerPage> {
   VideoPlayerController? _videoController;
   late File _selectedVideo;
   late String _videoName;
+  late String _sourceLang; // 'ja' atau 'en'
 
-  // ValueNotifier terpisah: tidak pernah memicu setState() seluruh halaman saat video berjalan
   final ValueNotifier<double> _positionNotifier = ValueNotifier<double>(0.0);
   final ValueNotifier<int> _activeSegNotifier = ValueNotifier<int>(-1);
   final ValueNotifier<int> _activeKotobaNotifier = ValueNotifier<int>(-1);
@@ -1747,6 +1841,7 @@ class _PlayerPageState extends State<PlayerPage> {
     super.initState();
     _selectedVideo = widget.initialVideoFile;
     _videoName = widget.initialVideoName;
+    _sourceLang = widget.initialSourceLang;
     _loadApiKeys();
     _checkOfflineModel();
     _initVideo(_selectedVideo, _videoName);
@@ -1884,6 +1979,7 @@ class _PlayerPageState extends State<PlayerPage> {
       videoName: videoName,
       cacheFileName: _cacheFileNameFor(videoPath),
       folderId: keptFolderId,
+      sourceLang: _sourceLang,
       segmentCount: segmentCount,
       completedChunks: completedChunks,
       durationSec: durationSec,
@@ -1949,6 +2045,7 @@ class _PlayerPageState extends State<PlayerPage> {
     final rawLibrary = prefs.getString('jp_vt_library') ?? '[]';
     bool recComplete = false;
     int recChunks = 0;
+    String recLang = _sourceLang;
     try {
       final lib = (jsonDecode(rawLibrary) as List<dynamic>)
           .map((e) => TranslatedVideoRecord.fromJson(e as Map<String, dynamic>))
@@ -1957,6 +2054,7 @@ class _PlayerPageState extends State<PlayerPage> {
       if (match.isNotEmpty) {
         recComplete = match.first.isComplete;
         recChunks = match.first.completedChunks;
+        recLang = match.first.sourceLang;
       }
     } catch (_) {}
 
@@ -1977,6 +2075,7 @@ class _PlayerPageState extends State<PlayerPage> {
           _segments = loaded;
           _isComplete = recComplete;
           _completedChunks = recChunks;
+          _sourceLang = recLang;
           _statusText = recComplete
               ? 'Dimuat dari cache lokal (${loaded.length} kalimat).'
               : 'Belum selesai (${loaded.length} kalimat tersimpan). Tekan "Lanjutkan".';
@@ -2133,7 +2232,7 @@ class _PlayerPageState extends State<PlayerPage> {
         whisper: sherpa_onnx.OfflineWhisperModelConfig(
           encoder: '${dir.path}/tiny-encoder.int8.onnx',
           decoder: '${dir.path}/tiny-decoder.int8.onnx',
-          language: 'ja',
+          language: _sourceLang == 'en' ? 'en' : 'ja',
           task: 'transcribe',
         ),
         tokens: '${dir.path}/tiny-tokens.txt',
@@ -2516,27 +2615,72 @@ class _PlayerPageState extends State<PlayerPage> {
     throw Exception('Semua model Gemini gagal: $lastErr');
   }
 
-  Future<List<SubtitleSegment>> _sendToGeminiWithRotation({
-    required String modelName,
-    required String base64Audio,
-    required double offsetSec,
-    required double chunkLen,
-    required String carryOverContext,
-    required int chunkIndex,
-    required int totalChunks,
-  }) async {
-    int keyAttempts = 0;
-    while (keyAttempts < _apiKeys.length && !_cancelRequested) {
-      final apiKey = _apiKeys[_currentKeyIndex % _apiKeys.length];
-      final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey',
-      );
+  String _buildPrompt(double chunkLen, String carryOverContext) {
+    final contextNote = carryOverContext.isEmpty
+        ? ''
+        : '\nKonteks 3 kalimat terakhir dari bagian sebelumnya (jangan diulang, gunakan hanya agar subjek dan arti tetap konsisten):\n$carryOverContext\n';
 
-      final contextNote = carryOverContext.isEmpty
-          ? ''
-          : '\nKonteks 3 kalimat terakhir dari bagian sebelumnya (jangan diulang, gunakan hanya agar subjek dan arti tetap konsisten):\n$carryOverContext\n';
+    if (_sourceLang == 'en') {
+      return '''
+Transkrip SEMUA suara ucapan bahasa Inggris di dalam audio ini secara lengkap dan berurutan, lalu terjemahkan ke bahasa Indonesia yang natural:
+- WAJIB masukkan semua dialog, monolog, suara latar belakang, DAN suara narator/voice-over.
+- JANGAN lewatkan suara narator meskipun sedang ada musik latar (BGM) atau efek suara.
+- Hanya abaikan bagian yang benar-benar musik murni tanpa suara orang berbicara.
+$contextNote
+Kembalikan HANYA JSON array valid tanpa markdown/penjelasan tambahan dengan format persis:
+[
+  {
+    "start": 0.0,
+    "end": 3.5,
+    "japanese": "I never wanted to leave.",
+    "reading": "",
+    "romaji": "",
+    "translation": "Aku tidak pernah ingin pergi.",
+    "kotoba": [
+      {
+        "surface": "I",
+        "reading": "",
+        "romaji": "",
+        "meaning": "aku"
+      },
+      {
+        "surface": "never",
+        "reading": "",
+        "romaji": "",
+        "meaning": "tidak pernah"
+      },
+      {
+        "surface": "wanted",
+        "reading": "",
+        "romaji": "",
+        "meaning": "ingin"
+      },
+      {
+        "surface": "to",
+        "reading": "",
+        "romaji": "",
+        "meaning": "untuk"
+      },
+      {
+        "surface": "leave",
+        "reading": "",
+        "romaji": "",
+        "meaning": "pergi"
+      }
+    ]
+  }
+]
+Aturan ketat:
+- "start" dan "end" WAJIB angka detik relatif mulai dari 0.0 sampai maksimal ${chunkLen.toStringAsFixed(1)}.
+- DILARANG menghasilkan timestamp yang melebihi ${chunkLen.toStringAsFixed(1)} detik.
+- WAJIB PECAH MENJADI KALIMAT PENDEK: setiap 1 kalimat atau jeda napas menjadi 1 item JSON terpisah (durasi ideal 2-7 detik, maksimal 8 detik per item).
+- "japanese" diisi teks asli kalimat bahasa Inggris lengkap.
+- "reading" dan "romaji" dikosongkan ("").
+- "kotoba" berisi SEMUA kata bahasa Inggris dalam kalimat secara berurutan dari awal sampai akhir beserta arti bahasa Indonesia yang singkat dan natural.
+''';
+    }
 
-      final prompt = '''
+    return '''
 Transkrip SEMUA suara ucapan bahasa Jepang di dalam audio ini secara lengkap dan berurutan:
 - WAJIB masukkan semua dialog karakter, monolog batin, suara latar belakang, DAN suara narator/voice-over.
 - JANGAN lewatkan suara narator meskipun sedang ada musik latar (BGM) atau efek suara.
@@ -2570,6 +2714,25 @@ Aturan ketat:
 - "reading" harus berupa Hiragana atau Katakana sesuai bacaan aslinya.
 - Pecah "kotoba" berurutan beserta arti bahasa Indonesia yang natural.
 ''';
+  }
+
+  Future<List<SubtitleSegment>> _sendToGeminiWithRotation({
+    required String modelName,
+    required String base64Audio,
+    required double offsetSec,
+    required double chunkLen,
+    required String carryOverContext,
+    required int chunkIndex,
+    required int totalChunks,
+  }) async {
+    int keyAttempts = 0;
+    while (keyAttempts < _apiKeys.length && !_cancelRequested) {
+      final apiKey = _apiKeys[_currentKeyIndex % _apiKeys.length];
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey',
+      );
+
+      final prompt = _buildPrompt(chunkLen, carryOverContext);
 
       final body = jsonEncode({
         'contents': [
@@ -2653,6 +2816,7 @@ Aturan ketat:
   }
 
   void _showKotobaDetail(KotobaItem k) {
+    final bool isEn = _sourceLang == 'en';
     showModalBottomSheet(
       context: context,
       backgroundColor: const Color(0xFF1A1814),
@@ -2665,23 +2829,26 @@ Aturan ketat:
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              k.reading,
-              style: const TextStyle(fontSize: 15, color: Color(0xFFE2C275)),
-            ),
-            const SizedBox(height: 2),
+            if (!isEn && k.reading.isNotEmpty) ...[
+              Text(
+                k.reading,
+                style: const TextStyle(fontSize: 15, color: Color(0xFFE2C275)),
+              ),
+              const SizedBox(height: 2),
+            ],
             Text(
               k.surface,
               style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
             ),
-            Text(
-              k.romaji,
-              style: const TextStyle(
-                fontSize: 15,
-                fontStyle: FontStyle.italic,
-                color: Colors.lightBlueAccent,
+            if (!isEn && k.romaji.isNotEmpty)
+              Text(
+                k.romaji,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontStyle: FontStyle.italic,
+                  color: Colors.lightBlueAccent,
+                ),
               ),
-            ),
             const Divider(height: 20, color: Colors.white24),
             Text(
               k.meaning,
@@ -2704,6 +2871,7 @@ Aturan ketat:
     final controller = _videoController;
     final hasVideo = controller != null && controller.value.isInitialized;
     final bool canResume = _segments.isNotEmpty && !_isComplete;
+    final bool isEn = _sourceLang == 'en';
 
     return Scaffold(
       appBar: AppBar(
@@ -2887,31 +3055,103 @@ Aturan ketat:
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: [
-                        FilterChip(
-                          visualDensity: VisualDensity.compact,
-                          label: const Text('Furigana', style: TextStyle(fontSize: 11)),
-                          selectedColor: const Color(0xFF3A311A),
-                          checkmarkColor: const Color(0xFFF3D88B),
-                          selected: _showReading,
-                          onSelected: (v) => setState(() => _showReading = v),
+                        // Tombol pilih bahasa sumber: JP / EN
+                        Container(
+                          margin: const EdgeInsets.only(right: 6),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1F1F22),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.white12),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              InkWell(
+                                borderRadius: BorderRadius.circular(7),
+                                onTap: _isProcessing
+                                    ? null
+                                    : () => setState(() => _sourceLang = 'ja'),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 5),
+                                  decoration: BoxDecoration(
+                                    color: !isEn
+                                        ? const Color(0xFFC9A44C)
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(7),
+                                  ),
+                                  child: Text(
+                                    'JP',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      color: !isEn
+                                          ? const Color(0xFF0B0B0C)
+                                          : Colors.white60,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              InkWell(
+                                borderRadius: BorderRadius.circular(7),
+                                onTap: _isProcessing
+                                    ? null
+                                    : () => setState(() => _sourceLang = 'en'),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 5),
+                                  decoration: BoxDecoration(
+                                    color: isEn
+                                        ? const Color(0xFFC9A44C)
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(7),
+                                  ),
+                                  child: Text(
+                                    'EN',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      color: isEn
+                                          ? const Color(0xFF0B0B0C)
+                                          : Colors.white60,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                        const SizedBox(width: 4),
+                        if (!isEn) ...[
+                          FilterChip(
+                            visualDensity: VisualDensity.compact,
+                            label: const Text('Furigana',
+                                style: TextStyle(fontSize: 11)),
+                            selectedColor: const Color(0xFF3A311A),
+                            checkmarkColor: const Color(0xFFF3D88B),
+                            selected: _showReading,
+                            onSelected: (v) => setState(() => _showReading = v),
+                          ),
+                          const SizedBox(width: 4),
+                          FilterChip(
+                            visualDensity: VisualDensity.compact,
+                            label: const Text('Romaji',
+                                style: TextStyle(fontSize: 11)),
+                            selectedColor: const Color(0xFF3A311A),
+                            checkmarkColor: const Color(0xFFF3D88B),
+                            selected: _showRomaji,
+                            onSelected: (v) => setState(() => _showRomaji = v),
+                          ),
+                          const SizedBox(width: 4),
+                        ],
                         FilterChip(
                           visualDensity: VisualDensity.compact,
-                          label: const Text('Romaji', style: TextStyle(fontSize: 11)),
-                          selectedColor: const Color(0xFF3A311A),
-                          checkmarkColor: const Color(0xFFF3D88B),
-                          selected: _showRomaji,
-                          onSelected: (v) => setState(() => _showRomaji = v),
-                        ),
-                        const SizedBox(width: 4),
-                        FilterChip(
-                          visualDensity: VisualDensity.compact,
-                          label: const Text('Arti Kata', style: TextStyle(fontSize: 11)),
+                          label: const Text('Arti Kata',
+                              style: TextStyle(fontSize: 11)),
                           selectedColor: const Color(0xFF3A311A),
                           checkmarkColor: const Color(0xFFF3D88B),
                           selected: _showKotobaMeaning,
-                          onSelected: (v) => setState(() => _showKotobaMeaning = v),
+                          onSelected: (v) =>
+                              setState(() => _showKotobaMeaning = v),
                         ),
                       ],
                     ),
@@ -2986,11 +3226,14 @@ Aturan ketat:
           ),
           Expanded(
             child: _segments.isEmpty
-                ? const Center(
+                ? Center(
                     child: Text(
-                      'Tekan "Terjemahkan" untuk mulai menerjemahkan video ini.',
+                      isEn
+                          ? 'Mode Inggris → Indonesia aktif.\nTekan "Terjemahkan" untuk mulai.'
+                          : 'Mode Jepang → Indonesia aktif.\nTekan "Terjemahkan" untuk mulai.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.white38, fontSize: 13),
+                      style:
+                          const TextStyle(color: Colors.white38, fontSize: 13),
                     ),
                   )
                 : ListView.builder(
@@ -3006,6 +3249,7 @@ Aturan ketat:
                         key: key,
                         index: index,
                         seg: seg,
+                        sourceLang: _sourceLang,
                         activeSegNotifier: _activeSegNotifier,
                         activeKotobaNotifier: _activeKotobaNotifier,
                         showReading: _showReading,
