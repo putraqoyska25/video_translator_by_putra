@@ -34,48 +34,85 @@ jobs:
 
       - name: Configure Android permissions & SDK
         run: |
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
-            sed -i '/<application/i \    <uses-permission android:name="android.permission.INTERNET"/>' "$MANIFEST"
-          fi
-          if ! grep -q "android.permission.READ_MEDIA_VIDEO" "$MANIFEST"; then
-            sed -i '/<application/i \    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>' "$MANIFEST"
-          fi
-          if ! grep -q "android.permission.READ_EXTERNAL_STORAGE" "$MANIFEST"; then
-            sed -i '/<application/i \    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>' "$MANIFEST"
-          fi
-          if ! grep -q "android.permission.WAKE_LOCK" "$MANIFEST"; then
-            sed -i '/<application/i \    <uses-permission android:name="android.permission.WAKE_LOCK"/>' "$MANIFEST"
-          fi
-          if ! grep -q "android.permission.FOREGROUND_SERVICE" "$MANIFEST"; then
-            sed -i '/<application/i \    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>' "$MANIFEST"
-          fi
-          if ! grep -q "android.permission.FOREGROUND_SERVICE_DATA_SYNC" "$MANIFEST"; then
-            sed -i '/<application/i \    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>' "$MANIFEST"
-          fi
-          if ! grep -q "android.permission.POST_NOTIFICATIONS" "$MANIFEST"; then
-            sed -i '/<application/i \    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>' "$MANIFEST"
-          fi
+          python3 - << 'EOF'
+          import os, re
 
-          # Tambahkan ForegroundService untuk proses latar belakang Android 14/15+
-          if ! grep -q "com.pravera.flutter_foreground_task.service.ForegroundService" "$MANIFEST"; then
-            sed -i '/<\/application>/i \        <service android:name="com.pravera.flutter_foreground_task.service.ForegroundService" android:foregroundServiceType="dataSync" android:exported="false"/>' "$MANIFEST"
-          fi
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          if os.path.exists(manifest_path):
+              with open(manifest_path, "r", encoding="utf-8") as f:
+                  content = f.read()
 
-          # Naikkan minSdkVersion ke 24 dan compileSdk ke 35
-          if [ -f "android/app/build.gradle" ]; then
-            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/g' android/app/build.gradle
-            sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/g' android/app/build.gradle
-            sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 35/g' android/app/build.gradle
-            sed -i 's/compileSdkVersion flutter.compileSdkVersion/compileSdkVersion 35/g' android/app/build.gradle
-            if ! grep -q "pickFirst" android/app/build.gradle; then
-              sed -i '/android {/a \    packagingOptions {\n        jniLibs {\n            pickFirsts += ["**/*.so"]\n        }\n    }' android/app/build.gradle
-            fi
-          fi
-          if [ -f "android/app/build.gradle.kts" ]; then
-            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/g' android/app/build.gradle.kts
-            sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 35/g' android/app/build.gradle.kts
-          fi
+              permissions = [
+                  '<uses-permission android:name="android.permission.INTERNET"/>',
+                  '<uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>',
+                  '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>',
+                  '<uses-permission android:name="android.permission.WAKE_LOCK"/>',
+                  '<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>',
+                  '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>',
+                  '<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>',
+              ]
+
+              insert_perms = []
+              for p in permissions:
+                  name = re.search(r'android:name="([^"]+)"', p).group(1)
+                  if name not in content:
+                      insert_perms.append(f"    {p}")
+
+              if insert_perms:
+                  content = content.replace(
+                      "<application",
+                      "\n".join(insert_perms) + "\n\n    <application",
+                      1,
+                  )
+
+              service_name = "com.pravera.flutter_foreground_task.service.ForegroundService"
+              if service_name not in content:
+                  service_tag = (
+                      '        <service '
+                      'android:name="com.pravera.flutter_foreground_task.service.ForegroundService" '
+                      'android:foregroundServiceType="dataSync" '
+                      'android:exported="false"/>\n'
+                  )
+                  content = content.replace("</application>", service_tag + "    </application>", 1)
+
+              with open(manifest_path, "w", encoding="utf-8") as f:
+                  f.write(content)
+
+          gradle_groovy = "android/app/build.gradle"
+          if os.path.exists(gradle_groovy):
+              with open(gradle_groovy, "r", encoding="utf-8") as f:
+                  g = f.read()
+              g = g.replace("minSdk = flutter.minSdkVersion", "minSdk = 24")
+              g = g.replace("minSdkVersion flutter.minSdkVersion", "minSdkVersion 24")
+              g = g.replace("targetSdk = flutter.targetSdkVersion", "targetSdk = 35")
+              g = g.replace("targetSdkVersion flutter.targetSdkVersion", "targetSdkVersion 35")
+              g = g.replace("compileSdk = flutter.compileSdkVersion", "compileSdk = 35")
+              g = g.replace("compileSdkVersion flutter.compileSdkVersion", "compileSdkVersion 35")
+              if "pickFirsts" not in g:
+                  g = g.replace(
+                      "android {",
+                      "android {\n    packaging {\n        jniLibs {\n            pickFirsts += ['**/*.so']\n        }\n    }",
+                      1,
+                  )
+              with open(gradle_groovy, "w", encoding="utf-8") as f:
+                  f.write(g)
+
+          gradle_kts = "android/app/build.gradle.kts"
+          if os.path.exists(gradle_kts):
+              with open(gradle_kts, "r", encoding="utf-8") as f:
+                  gk = f.read()
+              gk = gk.replace("minSdk = flutter.minSdkVersion", "minSdk = 24")
+              gk = gk.replace("targetSdk = flutter.targetSdkVersion", "targetSdk = 35")
+              gk = gk.replace("compileSdk = flutter.compileSdkVersion", "compileSdk = 35")
+              if "pickFirsts" not in gk:
+                  gk = gk.replace(
+                      "android {",
+                      'android {\n    packaging {\n        jniLibs {\n            pickFirsts += listOf("**/*.so")\n        }\n    }',
+                      1,
+                  )
+              with open(gradle_kts, "w", encoding="utf-8") as f:
+                  f.write(gk)
+          EOF
 
       - name: Get packages
         run: flutter pub get
