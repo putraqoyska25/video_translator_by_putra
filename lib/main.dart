@@ -459,6 +459,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
   int _tabIndex = 0; // 0 = Beranda, 1 = Folder Projek
   List<ProjectFolder> _folders = [];
   List<TranslatedVideoRecord> _library = [];
+  Map<String, bool> _fileExistsCache = {};
   String? _selectedFolderId;
 
   final Set<String> _selectedPaths = {};
@@ -518,10 +519,19 @@ class _HomeShellPageState extends State<HomeShellPage> {
           .map((e) => TranslatedVideoRecord.fromJson(e as Map<String, dynamic>))
           .toList();
       lList.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      final Map<String, bool> existsMap = {};
+      for (final rec in lList) {
+        try {
+          existsMap[rec.videoPath] = await File(rec.videoPath).exists();
+        } catch (_) {
+          existsMap[rec.videoPath] = false;
+        }
+      }
       if (!mounted) return;
       setState(() {
         _folders = fList;
         _library = lList;
+        _fileExistsCache = existsMap;
       });
     } catch (_) {}
   }
@@ -1184,7 +1194,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
   Widget _buildVideoCard(TranslatedVideoRecord rec) {
     final isSelected = _selectedPaths.contains(rec.videoPath);
     final langBadge = rec.sourceLang == 'en' ? 'EN→ID' : 'JP→ID';
-    final bool fileExists = File(rec.videoPath).existsSync();
+    final bool fileExists = _fileExistsCache[rec.videoPath] ?? true;
     return Card(
       color: isSelected ? AppColors.surfaceElevated : AppColors.surface,
       margin: const EdgeInsets.only(bottom: 10),
@@ -1957,8 +1967,8 @@ class _SubtitleCard extends StatelessWidget {
         isCollapsed ? visibleWhenCollapsed : seg.kotoba.length;
 
     return Wrap(
-      spacing: isEn ? 4 : 2,
-      runSpacing: isEn ? 2 : 0.5,
+      spacing: isEn ? 6 : 4,
+      runSpacing: isEn ? 6 : 7,
       children: [
         ...List.generate(renderCount, (kIdx) {
           final k = seg.kotoba[kIdx];
@@ -1971,24 +1981,19 @@ class _SubtitleCard extends StatelessWidget {
           return GestureDetector(
             onTap: () => onTapKotoba(k),
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 95),
+              duration: const Duration(milliseconds: 50),
               padding: const EdgeInsets.symmetric(
-                horizontal: 2.5,
-                vertical: 0.8,
+                horizontal: 4,
+                vertical: 2,
               ),
               decoration: BoxDecoration(
                 color: isWordActive
-                    ? AppColors.highlightBg.withOpacity(0.32)
+                    ? const Color(0xFF8A5A1A)
                     : Colors.transparent,
-                borderRadius: BorderRadius.circular(4),
-                boxShadow: isWordActive
-                    ? [
-                        BoxShadow(
-                          color: AppColors.accentSoft.withOpacity(0.22),
-                          blurRadius: 6,
-                        ),
-                      ]
-                    : null,
+                borderRadius: BorderRadius.circular(5),
+                border: isWordActive
+                    ? Border.all(color: const Color(0xFFFFC857), width: 1.0)
+                    : Border.all(color: Colors.transparent, width: 1.0),
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1997,18 +2002,18 @@ class _SubtitleCard extends StatelessWidget {
                     Text(
                       k.reading,
                       style: TextStyle(
-                        fontSize: 8,
-                        height: 0.92,
+                        fontSize: 8.5,
+                        height: 1.15,
                         color: isWordActive
-                            ? AppColors.textPrimary
-                            : AppColors.accentSoft.withOpacity(0.85),
+                            ? const Color(0xFFFFE5A8)
+                            : AppColors.accentSoft.withOpacity(0.9),
                       ),
                     ),
                   Text(
                     k.surface,
                     style: TextStyle(
-                      fontSize: isEn ? 13.5 : 13,
-                      height: 0.98,
+                      fontSize: isEn ? 14 : 13.5,
+                      height: 1.15,
                       fontWeight:
                           isWordActive ? FontWeight.w900 : FontWeight.bold,
                       color: isWordActive
@@ -2019,27 +2024,31 @@ class _SubtitleCard extends StatelessWidget {
                   if (!isEn && showRomaji && !isPurePunct && k.romaji.isNotEmpty)
                     Text(
                       k.romaji,
-                      style: const TextStyle(
-                        fontSize: 8,
-                        height: 0.92,
+                      style: TextStyle(
+                        fontSize: 8.5,
+                        height: 1.15,
                         fontStyle: FontStyle.italic,
-                        color: AppColors.silver,
+                        color: isWordActive
+                            ? const Color(0xFFFFE5A8)
+                            : AppColors.silver,
                       ),
                     ),
                   if (showKotobaMeaning &&
                       !hideInlineMeaning &&
-                      k.meaning.isNotEmpty)
+                      k.meaning.isNotEmpty) ...[
+                    const SizedBox(height: 1.5),
                     Text(
                       k.meaning,
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 8.5,
-                        height: 0.95,
+                        fontSize: 9,
+                        height: 1.15,
                         color: isWordActive
-                            ? AppColors.accentSoft
+                            ? const Color(0xFFFFD984)
                             : AppColors.textSecondary,
                       ),
                     ),
+                  ],
                 ],
               ),
             ),
@@ -2505,9 +2514,9 @@ class _PlayerPageState extends State<PlayerPage> {
     if (ctx != null) {
       Scrollable.ensureVisible(
         ctx,
-        duration: const Duration(milliseconds: 260),
+        duration: const Duration(milliseconds: 190),
         curve: Curves.easeOutCubic,
-        alignment: 0.18,
+        alignment: 0.11,
       );
       return;
     }
@@ -2527,9 +2536,9 @@ class _PlayerPageState extends State<PlayerPage> {
         if (ctx2 != null && ctx2.mounted) {
           Scrollable.ensureVisible(
             ctx2,
-            duration: const Duration(milliseconds: 180),
+            duration: const Duration(milliseconds: 140),
             curve: Curves.easeOutCubic,
-            alignment: 0.18,
+            alignment: 0.11,
           );
         }
       });
