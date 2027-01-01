@@ -1964,8 +1964,8 @@ class _SubtitleCard extends StatelessWidget {
 
   Widget _buildKotobaWrap(int activeKotobaIdx, bool isSegActive) {
     final bool isEn = sourceLang == 'en';
-    const int maxTokensBeforeCollapse = 24;
-    const int visibleWhenCollapsed = 12;
+    const int maxTokensBeforeCollapse = 90;
+    const int visibleWhenCollapsed = 80;
     final bool isCollapsed = seg.kotoba.length > maxTokensBeforeCollapse;
     final int renderCount =
         isCollapsed ? visibleWhenCollapsed : seg.kotoba.length;
@@ -2298,7 +2298,7 @@ class _PlayerPageState extends State<PlayerPage> {
       hash ^= videoPath.codeUnitAt(i);
       hash = (hash * 0x01000193) & 0x7fffffff;
     }
-    final name = 'sub_v4_${hash.toRadixString(16)}.json';
+    final name = 'sub_v5_${hash.toRadixString(16)}.json';
     _activeCacheFileName = name;
     return name;
   }
@@ -3044,16 +3044,23 @@ class _PlayerPageState extends State<PlayerPage> {
             break;
           }
 
+          final double chunkCoreEnd = startSec + _chunkSeconds;
           for (final seg in chunkSegments) {
+            if (seg.japanese.trim().isEmpty) continue;
+            // Hindari segmen dari ekor overlap chunk sebelumnya bertabrakan dengan chunk baru
+            if (i < totalChunks - 1 && seg.start >= chunkCoreEnd + 1.5) continue;
+
             final normSeg = normalizeTextForCompare(seg.japanese);
             final bool isDuplicate = allSegments.any((existing) {
               final normEx = normalizeTextForCompare(existing.japanese);
-              return (existing.start - seg.start).abs() < 2.2 &&
+              final bool timeOverlap = (existing.start - seg.start).abs() < 2.8 ||
+                  (seg.start >= existing.start && seg.start < existing.end - 0.3);
+              return timeOverlap &&
                   (normEx == normSeg ||
                       (normEx.length > 4 && normSeg.contains(normEx)) ||
                       (normSeg.length > 4 && normEx.contains(normSeg)));
             });
-            if (!isDuplicate && seg.japanese.trim().isNotEmpty) {
+            if (!isDuplicate) {
               allSegments.add(seg);
             }
           }
@@ -3340,6 +3347,7 @@ Aturan ketat:
 - "japanese" harus berupa kalimat lengkap PERSIS sesuai ucapan asli di audio (termasuk slang/kontraksi bila diucapkan).
 - "kotoba" WAJIB berisi 100% semua kata dan partikel dari "japanese" secara berurutan dari awal sampai akhir kalimat. JANGAN PERNAH membuat token spasi kosong atau menulis kata/arti "spasi".
 - "reading" harus berupa Hiragana atau Katakana sesuai bacaan aslinya.
+- KONSISTENSI NAMA & ISTILAH: Jika ada nama karakter, tempat, atau istilah katakana yang sudah muncul di konteks sebelumnya, WAJIB gunakan ejaan kanji/katakana dan bacaan furigana yang sama. Jangan mengarang bacaan alternatif untuk nama diri.
 - "meaning" WAJIB sangat singkat (1-3 kata) dan HANYA arti yang paling sesuai dengan konteks kalimat tersebut.
 - "detail" WAJIB menjelaskan rincian kotoba secara lengkap dalam bahasa Indonesia.
 ''';
