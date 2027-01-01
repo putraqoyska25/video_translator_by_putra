@@ -1950,94 +1950,120 @@ class _SubtitleCard extends StatelessWidget {
 
   Widget _buildKotobaWrap(int activeKotobaIdx, bool isSegActive) {
     final bool isEn = sourceLang == 'en';
+    const int maxTokensBeforeCollapse = 24;
+    const int visibleWhenCollapsed = 12;
+    final bool isCollapsed = seg.kotoba.length > maxTokensBeforeCollapse;
+    final int renderCount =
+        isCollapsed ? visibleWhenCollapsed : seg.kotoba.length;
+
     return Wrap(
       spacing: isEn ? 4 : 2,
       runSpacing: isEn ? 2 : 0.5,
-      children: List.generate(seg.kotoba.length, (kIdx) {
-        final k = seg.kotoba[kIdx];
-        final isWordActive = isSegActive && kIdx == activeKotobaIdx;
-        final hideInlineMeaning = _isPunctuationOrParticle(k);
-        final isPurePunct = RegExp(
-          r'^[、。！？・「」『』（）\(\)\[\]\.,!\?…―〜～\s]+$',
-        ).hasMatch(k.surface.trim());
+      children: [
+        ...List.generate(renderCount, (kIdx) {
+          final k = seg.kotoba[kIdx];
+          final isWordActive = isSegActive && kIdx == activeKotobaIdx;
+          final hideInlineMeaning = _isPunctuationOrParticle(k);
+          final isPurePunct = RegExp(
+            r'^[、。！？・「」『』（）\(\)\[\]\.,!\?…―〜～\s]+$',
+          ).hasMatch(k.surface.trim());
 
-        return GestureDetector(
-          onTap: () => onTapKotoba(k),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 95),
-            padding: const EdgeInsets.symmetric(
-              horizontal: 2.5,
-              vertical: 0.8,
-            ),
-            decoration: BoxDecoration(
-              color: isWordActive
-                  ? AppColors.highlightBg.withOpacity(0.32)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(4),
-              boxShadow: isWordActive
-                  ? [
-                      BoxShadow(
-                        color: AppColors.accentSoft.withOpacity(0.22),
-                        blurRadius: 6,
+          return GestureDetector(
+            onTap: () => onTapKotoba(k),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 95),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 2.5,
+                vertical: 0.8,
+              ),
+              decoration: BoxDecoration(
+                color: isWordActive
+                    ? AppColors.highlightBg.withOpacity(0.32)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(4),
+                boxShadow: isWordActive
+                    ? [
+                        BoxShadow(
+                          color: AppColors.accentSoft.withOpacity(0.22),
+                          blurRadius: 6,
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!isEn && showReading && !isPurePunct && k.reading.isNotEmpty)
+                    Text(
+                      k.reading,
+                      style: TextStyle(
+                        fontSize: 8,
+                        height: 0.92,
+                        color: isWordActive
+                            ? AppColors.textPrimary
+                            : AppColors.accentSoft.withOpacity(0.85),
                       ),
-                    ]
-                  : null,
+                    ),
+                  Text(
+                    k.surface,
+                    style: TextStyle(
+                      fontSize: isEn ? 13.5 : 13,
+                      height: 0.98,
+                      fontWeight:
+                          isWordActive ? FontWeight.w900 : FontWeight.bold,
+                      color: isWordActive
+                          ? Colors.white
+                          : AppColors.textPrimary,
+                    ),
+                  ),
+                  if (!isEn && showRomaji && !isPurePunct && k.romaji.isNotEmpty)
+                    Text(
+                      k.romaji,
+                      style: const TextStyle(
+                        fontSize: 8,
+                        height: 0.92,
+                        fontStyle: FontStyle.italic,
+                        color: AppColors.silver,
+                      ),
+                    ),
+                  if (showKotobaMeaning &&
+                      !hideInlineMeaning &&
+                      k.meaning.isNotEmpty)
+                    Text(
+                      k.meaning,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 8.5,
+                        height: 0.95,
+                        color: isWordActive
+                            ? AppColors.accentSoft
+                            : AppColors.textSecondary,
+                      ),
+                    ),
+                ],
+              ),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (!isEn && showReading && !isPurePunct && k.reading.isNotEmpty)
-                  Text(
-                    k.reading,
-                    style: TextStyle(
-                      fontSize: 8,
-                      height: 0.92,
-                      color: isWordActive
-                          ? AppColors.textPrimary
-                          : AppColors.accentSoft.withOpacity(0.85),
-                    ),
-                  ),
-                Text(
-                  k.surface,
-                  style: TextStyle(
-                    fontSize: isEn ? 13.5 : 13,
-                    height: 0.98,
-                    fontWeight:
-                        isWordActive ? FontWeight.w900 : FontWeight.bold,
-                    color: isWordActive
-                        ? Colors.white
-                        : AppColors.textPrimary,
-                  ),
-                ),
-                if (!isEn && showRomaji && !isPurePunct && k.romaji.isNotEmpty)
-                  Text(
-                    k.romaji,
-                    style: const TextStyle(
-                      fontSize: 8,
-                      height: 0.92,
-                      fontStyle: FontStyle.italic,
-                      color: AppColors.silver,
-                    ),
-                  ),
-                if (showKotobaMeaning &&
-                    !hideInlineMeaning &&
-                    k.meaning.isNotEmpty)
-                  Text(
-                    k.meaning,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 8.5,
-                      height: 0.95,
-                      color: isWordActive
-                          ? AppColors.accentSoft
-                          : AppColors.textSecondary,
-                    ),
-                  ),
-              ],
+          );
+        }),
+        if (isCollapsed)
+          Container(
+            margin: const EdgeInsets.only(left: 4, top: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: AppColors.accentDeep,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: AppColors.accent.withOpacity(0.45)),
+            ),
+            child: Text(
+              '... (+${seg.kotoba.length - visibleWhenCollapsed} token / SFX)',
+              style: const TextStyle(
+                fontSize: 9.5,
+                fontWeight: FontWeight.bold,
+                color: AppColors.accentSoft,
+              ),
             ),
           ),
-        );
-      }),
+      ],
     );
   }
 }
@@ -2693,123 +2719,170 @@ class _PlayerPageState extends State<PlayerPage> {
     );
 
     final recognizer = sherpa_onnx.OfflineRecognizer(config);
+    int skippedCount = 0;
+
     try {
       for (int i = 0; i < segments.length; i++) {
         if (_cancelRequested) break;
         final seg = segments[i];
         if (seg.kotoba.isEmpty) continue;
-        final dur = (seg.end - seg.start).clamp(0.3, 30.0).toDouble();
+
+        final double maxDur = _videoDuration > 0 ? _videoDuration : seg.end;
+        final double safeStart = seg.start.isFinite
+            ? seg.start.clamp(0.0, math.max(0.0, maxDur)).toDouble()
+            : 0.0;
+        final double safeEnd = seg.end.isFinite
+            ? seg.end.clamp(safeStart, math.max(safeStart, maxDur)).toDouble()
+            : safeStart;
+        final dur = (safeEnd - safeStart).clamp(0.3, 30.0).toDouble();
+
         final wavPath = '${tempDir.path}/align_$i.wav';
         final wavFile = File(wavPath);
-        if (await wavFile.exists()) await wavFile.delete();
 
-        final cmd =
-            '-y -ss ${seg.start} -t $dur -i "$fullAudioPath" -ar 16000 -ac 1 -c:a pcm_s16le "$wavPath"';
-        final session = await FFmpegKit.execute(cmd);
-        final rc = await session.getReturnCode();
-        if (!ReturnCode.isSuccess(rc) || !await wavFile.exists()) continue;
+        try {
+          if (await wavFile.exists()) await wavFile.delete();
 
-        final waveData = sherpa_onnx.readWave(wavPath);
-        final speechRanges = _detectSpeechRanges(
-          waveData.samples,
-          waveData.sampleRate,
-        );
-
-        final stream = recognizer.createStream();
-        stream.acceptWaveform(
-          samples: waveData.samples,
-          sampleRate: waveData.sampleRate,
-        );
-        recognizer.decode(stream);
-        final result = recognizer.getResult(stream);
-        stream.free();
-
-        final ts = result.timestamps;
-        final int nKotoba = seg.kotoba.length;
-
-        // Jangan paksa timpa buta bila jumlah timestamp terlalu jauh dari jumlah kotoba
-        final bool tsReliable =
-            ts.isNotEmpty && ts.length >= (nKotoba * 0.6).ceil();
-
-        if (tsReliable) {
-          for (int k = 0; k < nKotoba; k++) {
-            final startIdx =
-                (k * ts.length / nKotoba).floor().clamp(0, ts.length - 1);
-            double wStart = seg.start + ts[startIdx];
-            double wEnd = (k + 1 < nKotoba)
-                ? seg.start +
-                    ts[(((k + 1) * ts.length / nKotoba).floor())
-                        .clamp(0, ts.length - 1)]
-                : seg.end;
-            if (wEnd <= wStart + 0.04) wEnd = wStart + 0.08;
-            seg.kotoba[k].start = wStart.clamp(seg.start, seg.end).toDouble();
-            seg.kotoba[k].end =
-                wEnd.clamp(seg.kotoba[k].start + 0.04, seg.end).toDouble();
+          final cmd =
+              '-y -ss ${safeStart.toStringAsFixed(3)} -t ${dur.toStringAsFixed(3)} -i "$fullAudioPath" -ar 16000 -ac 1 -c:a pcm_s16le "$wavPath"';
+          final session = await FFmpegKit.execute(cmd);
+          final rc = await session.getReturnCode();
+          if (!ReturnCode.isSuccess(rc) || !await wavFile.exists()) {
+            skippedCount++;
+            continue;
           }
-        } else if (speechRanges.isNotEmpty) {
-          // Distribusikan bobot kata hanya di atas rentang suara aktif (melewati jeda napas)
-          double totalActiveDur = 0.0;
-          for (final r in speechRanges) {
-            totalActiveDur += (r['end']! - r['start']!);
-          }
-          if (totalActiveDur > 0.1) {
-            int totalWeight = 0;
-            for (final k in seg.kotoba) {
-              final w = k.reading.isNotEmpty ? k.reading.length : k.surface.length;
-              totalWeight += w > 0 ? w : 1;
-            }
-            int rangeIdx = 0;
-            double rangeCursor = speechRanges[0]['start']!;
-            for (int k = 0; k < nKotoba; k++) {
-              final item = seg.kotoba[k];
-              final w = item.reading.isNotEmpty
-                  ? item.reading.length
-                  : item.surface.length;
-              double need = totalActiveDur * ((w > 0 ? w : 1) / totalWeight);
 
-              while (rangeIdx < speechRanges.length - 1 &&
-                  rangeCursor >= speechRanges[rangeIdx]['end']!) {
-                rangeIdx++;
-                rangeCursor = speechRanges[rangeIdx]['start']!;
+          final waveData = sherpa_onnx.readWave(wavPath);
+          if (waveData.samples.isEmpty || waveData.sampleRate <= 0) {
+            skippedCount++;
+            continue;
+          }
+
+          final speechRanges = _detectSpeechRanges(
+            waveData.samples,
+            waveData.sampleRate,
+          );
+
+          final stream = recognizer.createStream();
+          try {
+            stream.acceptWaveform(
+              samples: waveData.samples,
+              sampleRate: waveData.sampleRate,
+            );
+            recognizer.decode(stream);
+            final result = recognizer.getResult(stream);
+
+            final ts = result.timestamps;
+            final int nKotoba = seg.kotoba.length;
+
+            // Jangan paksa timpa buta bila jumlah timestamp terlalu jauh dari jumlah kotoba
+            final bool tsReliable =
+                ts.isNotEmpty && ts.length >= (nKotoba * 0.6).ceil();
+
+            if (tsReliable) {
+              for (int k = 0; k < nKotoba; k++) {
+                final startIdx = (k * ts.length / nKotoba)
+                    .floor()
+                    .clamp(0, ts.length - 1);
+                double wStart = safeStart + ts[startIdx];
+                double wEnd = (k + 1 < nKotoba)
+                    ? safeStart +
+                        ts[(((k + 1) * ts.length / nKotoba).floor())
+                            .clamp(0, ts.length - 1)]
+                    : safeEnd;
+                if (!wStart.isFinite) wStart = safeStart;
+                if (!wEnd.isFinite || wEnd <= wStart + 0.04) {
+                  wEnd = wStart + 0.08;
+                }
+                seg.kotoba[k].start = wStart.clamp(safeStart, safeEnd).toDouble();
+                seg.kotoba[k].end = wEnd
+                    .clamp(seg.kotoba[k].start + 0.04, safeEnd)
+                    .toDouble();
               }
-              item.start = seg.start + rangeCursor;
-              double endCursor = rangeCursor + need;
-              while (rangeIdx < speechRanges.length - 1 &&
-                  endCursor > speechRanges[rangeIdx]['end']!) {
-                final used = speechRanges[rangeIdx]['end']! - rangeCursor;
-                need -= used;
-                rangeIdx++;
-                rangeCursor = speechRanges[rangeIdx]['start']!;
-                endCursor = rangeCursor + need;
+            } else if (speechRanges.isNotEmpty) {
+              // Distribusikan bobot kata hanya di atas rentang suara aktif (melewati jeda napas)
+              double totalActiveDur = 0.0;
+              for (final r in speechRanges) {
+                totalActiveDur += (r['end']! - r['start']!);
               }
-              final double clampedEnd =
-                  math.min(endCursor, speechRanges[rangeIdx]['end']!);
-              item.end = (seg.start + clampedEnd)
-                  .clamp(item.start + 0.04, seg.end)
-                  .toDouble();
-              rangeCursor = clampedEnd;
+              if (totalActiveDur > 0.1) {
+                int totalWeight = 0;
+                for (final k in seg.kotoba) {
+                  final w =
+                      k.reading.isNotEmpty ? k.reading.length : k.surface.length;
+                  totalWeight += w > 0 ? w : 1;
+                }
+                int rangeIdx = 0;
+                double rangeCursor = speechRanges[0]['start']!;
+                for (int k = 0; k < nKotoba; k++) {
+                  final item = seg.kotoba[k];
+                  final w = item.reading.isNotEmpty
+                      ? item.reading.length
+                      : item.surface.length;
+                  double need =
+                      totalActiveDur * ((w > 0 ? w : 1) / totalWeight);
+
+                  while (rangeIdx < speechRanges.length - 1 &&
+                      rangeCursor >= speechRanges[rangeIdx]['end']!) {
+                    rangeIdx++;
+                    rangeCursor = speechRanges[rangeIdx]['start']!;
+                  }
+                  item.start = safeStart + rangeCursor;
+                  double endCursor = rangeCursor + need;
+                  while (rangeIdx < speechRanges.length - 1 &&
+                      endCursor > speechRanges[rangeIdx]['end']!) {
+                    final used = speechRanges[rangeIdx]['end']! - rangeCursor;
+                    need -= used;
+                    rangeIdx++;
+                    rangeCursor = speechRanges[rangeIdx]['start']!;
+                    endCursor = rangeCursor + need;
+                  }
+                  final double clampedEnd =
+                      math.min(endCursor, speechRanges[rangeIdx]['end']!);
+                  item.end = (safeStart + clampedEnd)
+                      .clamp(item.start + 0.04, safeEnd)
+                      .toDouble();
+                  rangeCursor = clampedEnd;
+                }
+              }
             }
+
+            // Tandai celah hening antar kata (>250ms) untuk breath gate UI
+            for (int k = 0; k < nKotoba - 1; k++) {
+              final gap = seg.kotoba[k + 1].start - seg.kotoba[k].end;
+              seg.kotoba[k].hasPauseAfter = gap >= 0.25;
+            }
+            if (nKotoba > 0) {
+              seg.kotoba.last.hasPauseAfter = false;
+            }
+          } finally {
+            stream.free();
           }
+        } catch (e) {
+          skippedCount++;
+          debugPrint(
+            'RMS skip seg#$i (${safeStart.toStringAsFixed(2)}s): $e',
+          );
+        } finally {
+          try {
+            if (await wavFile.exists()) await wavFile.delete();
+          } catch (_) {}
         }
 
-        // Tandai celah hening antar kata (>250ms) untuk breath gate UI
-        for (int k = 0; k < nKotoba - 1; k++) {
-          final gap = seg.kotoba[k + 1].start - seg.kotoba[k].end;
-          seg.kotoba[k].hasPauseAfter = gap >= 0.25;
-        }
-        if (nKotoba > 0) {
-          seg.kotoba.last.hasPauseAfter = false;
-        }
-
-        if (await wavFile.exists()) await wavFile.delete();
-
-        if (i % 5 == 0) {
+        if (i % 10 == 0) {
           final progressMsg =
-              'RMS Alignment kalimat ${i + 1} / ${segments.length}...';
+              'RMS Alignment ${i + 1}/${segments.length} (skip: $skippedCount)...';
           if (mounted) {
             setState(() => _statusText = progressMsg);
           }
           await _updateBackgroundService(progressMsg);
+          await _saveCache(
+            _selectedVideo.path,
+            _videoName,
+            segments,
+            completedChunks: _completedChunks,
+            isComplete: false,
+            hasOfflineAlignment: false,
+          );
         }
       }
     } finally {
@@ -2854,6 +2927,7 @@ class _PlayerPageState extends State<PlayerPage> {
     try {
       final duration = await _getMediaDurationSeconds(_selectedVideo.path);
       if (duration <= 0) throw Exception('Gagal membaca durasi video.');
+      _videoDuration = duration;
 
       if (_cancelRequested) throw Exception('Dibatalkan pengguna');
 
@@ -2874,79 +2948,11 @@ class _PlayerPageState extends State<PlayerPage> {
       }
 
       final int totalChunks = (duration / _chunkSeconds).ceil();
-      String carryOverContext = '';
-      if (allSegments.isNotEmpty) {
-        final lastThree = allSegments.length >= 3
-            ? allSegments.sublist(allSegments.length - 3)
-            : allSegments;
-        carryOverContext = lastThree
-            .map((s) => '${s.japanese} => ${s.translation}')
-            .join('\n');
-      }
+      final bool onlyNeedsAlignment =
+          resume && _completedChunks >= totalChunks && allSegments.isNotEmpty;
 
-      for (int i = startChunkIndex; i < totalChunks; i++) {
-        if (_cancelRequested) break;
-
-        final double startSec = (i * _chunkSeconds).toDouble();
-        final double chunkLen =
-            (startSec + _chunkSeconds + _overlapSeconds > duration)
-                ? (duration - startSec)
-                : (_chunkSeconds + _overlapSeconds).toDouble();
-
-        final statusMsg =
-            'Memproses bagian ${i + 1} / $totalChunks (${fmtDuration(startSec)} - ${fmtDuration(startSec + chunkLen)})...';
-        if (mounted) {
-          setState(() {
-            _statusText = statusMsg;
-            _progress = i / totalChunks;
-          });
-        }
-        await _updateBackgroundService(statusMsg);
-
-        final chunkPath = '${tempDir.path}/chunk_$i.mp3';
-        final chunkFile = File(chunkPath);
-        if (await chunkFile.exists()) await chunkFile.delete();
-
-        final cutCmd =
-            '-y -ss $startSec -t $chunkLen -i "$fullAudioPath" -c copy "$chunkPath"';
-        final cutSession = await FFmpegKit.execute(cutCmd);
-        final cutRc = await cutSession.getReturnCode();
-        if (!ReturnCode.isSuccess(cutRc)) {
-          throw Exception('Gagal memotong audio bagian ${i + 1}.');
-        }
-
-        final audioBytes = await chunkFile.readAsBytes();
-        final base64Audio = base64Encode(audioBytes);
-
-        final chunkSegments = await _sendToGeminiEndlessRetry(
-          base64Audio: base64Audio,
-          offsetSec: startSec,
-          chunkLen: chunkLen,
-          carryOverContext: carryOverContext,
-          chunkIndex: i + 1,
-          totalChunks: totalChunks,
-        );
-
-        if (_cancelRequested) {
-          if (await chunkFile.exists()) await chunkFile.delete();
-          break;
-        }
-
-        for (final seg in chunkSegments) {
-          final normSeg = normalizeTextForCompare(seg.japanese);
-          final bool isDuplicate = allSegments.any((existing) {
-            final normEx = normalizeTextForCompare(existing.japanese);
-            return (existing.start - seg.start).abs() < 2.2 &&
-                (normEx == normSeg ||
-                    (normEx.length > 4 && normSeg.contains(normEx)) ||
-                    (normSeg.length > 4 && normEx.contains(normSeg)));
-          });
-          if (!isDuplicate && seg.japanese.trim().isNotEmpty) {
-            allSegments.add(seg);
-          }
-        }
-        allSegments.sort((a, b) => a.start.compareTo(b.start));
-
+      if (!onlyNeedsAlignment) {
+        String carryOverContext = '';
         if (allSegments.isNotEmpty) {
           final lastThree = allSegments.length >= 3
               ? allSegments.sublist(allSegments.length - 3)
@@ -2956,32 +2962,105 @@ class _PlayerPageState extends State<PlayerPage> {
               .join('\n');
         }
 
-        if (await chunkFile.exists()) await chunkFile.delete();
+        for (int i = startChunkIndex; i < totalChunks; i++) {
+          if (_cancelRequested) break;
 
-        _completedChunks = i + 1;
-        await _saveCache(
-          _selectedVideo.path,
-          _videoName,
-          allSegments,
-          completedChunks: _completedChunks,
-          isComplete: false,
-          hasOfflineAlignment: false,
-        );
+          final double startSec = (i * _chunkSeconds).toDouble();
+          final double chunkLen =
+              (startSec + _chunkSeconds + _overlapSeconds > duration)
+                  ? (duration - startSec)
+                  : (_chunkSeconds + _overlapSeconds).toDouble();
 
-        _itemKeys.clear();
-        for (int idx = 0; idx < allSegments.length; idx++) {
-          _itemKeys[idx] = GlobalKey();
-        }
+          final statusMsg =
+              'Memproses bagian ${i + 1} / $totalChunks (${fmtDuration(startSec)} - ${fmtDuration(startSec + chunkLen)})...';
+          if (mounted) {
+            setState(() {
+              _statusText = statusMsg;
+              _progress = i / totalChunks;
+            });
+          }
+          await _updateBackgroundService(statusMsg);
 
-        if (mounted) {
-          setState(() {
-            _segments = List.from(allSegments);
-            _progress = (i + 1) / totalChunks;
-          });
-        }
+          final chunkPath = '${tempDir.path}/chunk_$i.mp3';
+          final chunkFile = File(chunkPath);
+          if (await chunkFile.exists()) await chunkFile.delete();
 
-        if (i < totalChunks - 1 && !_cancelRequested) {
-          await _delayWithCancel(2);
+          final cutCmd =
+              '-y -ss $startSec -t $chunkLen -i "$fullAudioPath" -c copy "$chunkPath"';
+          final cutSession = await FFmpegKit.execute(cutCmd);
+          final cutRc = await cutSession.getReturnCode();
+          if (!ReturnCode.isSuccess(cutRc)) {
+            throw Exception('Gagal memotong audio bagian ${i + 1}.');
+          }
+
+          final audioBytes = await chunkFile.readAsBytes();
+          final base64Audio = base64Encode(audioBytes);
+
+          final chunkSegments = await _sendToGeminiEndlessRetry(
+            base64Audio: base64Audio,
+            offsetSec: startSec,
+            chunkLen: chunkLen,
+            carryOverContext: carryOverContext,
+            chunkIndex: i + 1,
+            totalChunks: totalChunks,
+          );
+
+          if (_cancelRequested) {
+            if (await chunkFile.exists()) await chunkFile.delete();
+            break;
+          }
+
+          for (final seg in chunkSegments) {
+            final normSeg = normalizeTextForCompare(seg.japanese);
+            final bool isDuplicate = allSegments.any((existing) {
+              final normEx = normalizeTextForCompare(existing.japanese);
+              return (existing.start - seg.start).abs() < 2.2 &&
+                  (normEx == normSeg ||
+                      (normEx.length > 4 && normSeg.contains(normEx)) ||
+                      (normSeg.length > 4 && normEx.contains(normSeg)));
+            });
+            if (!isDuplicate && seg.japanese.trim().isNotEmpty) {
+              allSegments.add(seg);
+            }
+          }
+          allSegments.sort((a, b) => a.start.compareTo(b.start));
+
+          if (allSegments.isNotEmpty) {
+            final lastThree = allSegments.length >= 3
+                ? allSegments.sublist(allSegments.length - 3)
+                : allSegments;
+            carryOverContext = lastThree
+                .map((s) => '${s.japanese} => ${s.translation}')
+                .join('\n');
+          }
+
+          if (await chunkFile.exists()) await chunkFile.delete();
+
+          _completedChunks = i + 1;
+          await _saveCache(
+            _selectedVideo.path,
+            _videoName,
+            allSegments,
+            completedChunks: _completedChunks,
+            isComplete: false,
+            hasOfflineAlignment: false,
+          );
+
+          _itemKeys.clear();
+          for (int idx = 0; idx < allSegments.length; idx++) {
+            _itemKeys[idx] = GlobalKey();
+          }
+
+          if (mounted) {
+            setState(() {
+              _segments = List.from(allSegments);
+              _progress = (i + 1) / totalChunks;
+            });
+          }
+
+          if (i < totalChunks - 1 && !_cancelRequested) {
+            await _delayWithCancel(2);
+          }
         }
       }
 
@@ -3168,14 +3247,14 @@ Kembalikan HANYA JSON array valid tanpa markdown/penjelasan tambahan dengan form
         "reading": "",
         "romaji": "",
         "meaning": "semua",
-        "detail": "• semua / seluruh (all people)\\n• sangat / sepenuhnya (all alone)"
+        "detail": "• semua / seluruh (all people)\n• sangat / sepenuhnya (all alone)"
       },
       {
         "surface": "right",
         "reading": "",
         "romaji": "",
         "meaning": "baik",
-        "detail": "• kanan (arah: turn right)\\n• benar / tepat (that's right)\\n• hak (human rights)\\n• baik / oke (dalam frasa 'all right')"
+        "detail": "• kanan (arah: turn right)\n• benar / tepat (that's right)\n• hak (human rights)\n• baik / oke (dalam frasa 'all right')"
       }
     ]
   }
@@ -3213,7 +3292,7 @@ Kembalikan HANYA JSON array valid tanpa markdown/penjelasan tambahan dengan form
         "reading": "して",
         "romaji": "shite",
         "meaning": "melakukan",
-        "detail": "Bentuk -te dari する (suru).\\n• melakukan / berbuat\\n• membuat / menjadikan\\n• memakai / mengenakan (aksesoris)"
+        "detail": "Bentuk -te dari する (suru).\n• melakukan / berbuat\n• membuat / menjadikan\n• memakai / mengenakan (aksesoris)"
       }
     ]
   }
