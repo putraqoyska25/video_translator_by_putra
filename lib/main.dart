@@ -329,7 +329,11 @@ class SubtitleSegment {
     if (rawKotoba is List) {
       for (final k in rawKotoba) {
         if (k is Map<String, dynamic>) {
-          items.add(KotobaItem.fromJson(k));
+          final item = KotobaItem.fromJson(k);
+          final surf = item.surface.trim().toLowerCase();
+          final mean = item.meaning.trim().toLowerCase();
+          if (surf.isEmpty || surf == 'spasi' || mean == 'spasi') continue;
+          items.add(item);
         }
       }
     }
@@ -1967,33 +1971,45 @@ class _SubtitleCard extends StatelessWidget {
         isCollapsed ? visibleWhenCollapsed : seg.kotoba.length;
 
     return Wrap(
-      spacing: isEn ? 6 : 4,
-      runSpacing: isEn ? 6 : 7,
+      spacing: isEn ? 5 : 3.5,
+      runSpacing: isEn ? 4.5 : 4.5,
       children: [
         ...List.generate(renderCount, (kIdx) {
           final k = seg.kotoba[kIdx];
+          final surfTrim = k.surface.trim();
+          final meanLower = k.meaning.trim().toLowerCase();
+          if (surfTrim.isEmpty ||
+              surfTrim.toLowerCase() == 'spasi' ||
+              meanLower == 'spasi') {
+            return const SizedBox.shrink();
+          }
+
           final isWordActive = isSegActive && kIdx == activeKotobaIdx;
           final hideInlineMeaning = _isPunctuationOrParticle(k);
           final isPurePunct = RegExp(
             r'^[、。！？・「」『』（）\(\)\[\]\.,!\?…―〜～\s]+$',
-          ).hasMatch(k.surface.trim());
+          ).hasMatch(surfTrim);
 
           return GestureDetector(
             onTap: () => onTapKotoba(k),
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 50),
-              padding: const EdgeInsets.symmetric(
-                horizontal: 4,
-                vertical: 2,
+              duration: const Duration(milliseconds: 80),
+              curve: Curves.easeOut,
+              padding: const EdgeInsets.only(
+                left: 2,
+                right: 2,
+                top: 1,
+                bottom: 2,
               ),
               decoration: BoxDecoration(
-                color: isWordActive
-                    ? const Color(0xFF8A5A1A)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(5),
-                border: isWordActive
-                    ? Border.all(color: const Color(0xFFFFC857), width: 1.0)
-                    : Border.all(color: Colors.transparent, width: 1.0),
+                border: Border(
+                  bottom: BorderSide(
+                    color: isWordActive
+                        ? AppColors.accentSoft
+                        : Colors.transparent,
+                    width: isWordActive ? 2.2 : 0.0,
+                  ),
+                ),
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -2002,20 +2018,20 @@ class _SubtitleCard extends StatelessWidget {
                     Text(
                       k.reading,
                       style: TextStyle(
-                        fontSize: 8.5,
-                        height: 1.15,
+                        fontSize: 8.2,
+                        height: 1.05,
                         color: isWordActive
-                            ? const Color(0xFFFFE5A8)
-                            : AppColors.accentSoft.withOpacity(0.9),
+                            ? AppColors.accentSoft
+                            : AppColors.accentSoft.withOpacity(0.85),
                       ),
                     ),
                   Text(
                     k.surface,
                     style: TextStyle(
-                      fontSize: isEn ? 14 : 13.5,
-                      height: 1.15,
+                      fontSize: isEn ? 13.5 : 13,
+                      height: 1.05,
                       fontWeight:
-                          isWordActive ? FontWeight.w900 : FontWeight.bold,
+                          isWordActive ? FontWeight.w800 : FontWeight.bold,
                       color: isWordActive
                           ? Colors.white
                           : AppColors.textPrimary,
@@ -2025,26 +2041,26 @@ class _SubtitleCard extends StatelessWidget {
                     Text(
                       k.romaji,
                       style: TextStyle(
-                        fontSize: 8.5,
-                        height: 1.15,
+                        fontSize: 8.2,
+                        height: 1.05,
                         fontStyle: FontStyle.italic,
                         color: isWordActive
-                            ? const Color(0xFFFFE5A8)
+                            ? AppColors.textPrimary
                             : AppColors.silver,
                       ),
                     ),
                   if (showKotobaMeaning &&
                       !hideInlineMeaning &&
                       k.meaning.isNotEmpty) ...[
-                    const SizedBox(height: 1.5),
+                    const SizedBox(height: 1.0),
                     Text(
                       k.meaning,
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 9,
-                        height: 1.15,
+                        fontSize: 8.5,
+                        height: 1.05,
                         color: isWordActive
-                            ? const Color(0xFFFFD984)
+                            ? AppColors.accentSoft
                             : AppColors.textSecondary,
                       ),
                     ),
@@ -3311,7 +3327,7 @@ Aturan ketat:
 - DILARANG menghasilkan timestamp yang melebihi ${chunkLen.toStringAsFixed(1)} detik.
 - WAJIB PECAH MENJADI KALIMAT PENDEK: setiap 1 kalimat atau jeda napas menjadi 1 item JSON terpisah (durasi ideal 2-7 detik, maksimal 8 detik per item).
 - "japanese" harus berupa kalimat lengkap PERSIS sesuai ucapan asli di audio (termasuk slang/kontraksi bila diucapkan).
-- "kotoba" WAJIB berisi 100% semua kata dan partikel dari "japanese" secara berurutan dari awal sampai akhir kalimat. Gabungan seluruh "surface" di "kotoba" HARUS identik dengan teks "japanese".
+- "kotoba" WAJIB berisi 100% semua kata dan partikel dari "japanese" secara berurutan dari awal sampai akhir kalimat. JANGAN PERNAH membuat token spasi kosong atau menulis kata/arti "spasi".
 - "reading" harus berupa Hiragana atau Katakana sesuai bacaan aslinya.
 - "meaning" WAJIB sangat singkat (1-3 kata) dan HANYA arti yang paling sesuai dengan konteks kalimat tersebut.
 - "detail" WAJIB menjelaskan rincian kotoba secara lengkap dalam bahasa Indonesia.
