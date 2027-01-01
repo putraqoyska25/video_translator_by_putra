@@ -14,7 +14,6 @@ dependencies:
   http: ^1.2.2
   shared_preferences: ^2.3.2
   path_provider: ^2.1.4
-  # Ganti 'any' dengan versi pasti dari log 'flutter pub get' setelah build hijau
   ffmpeg_kit_flutter_new: any
   sherpa_onnx: any
   archive: ^3.6.1
