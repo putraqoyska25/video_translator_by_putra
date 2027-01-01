@@ -2298,7 +2298,7 @@ class _PlayerPageState extends State<PlayerPage> {
       hash ^= videoPath.codeUnitAt(i);
       hash = (hash * 0x01000193) & 0x7fffffff;
     }
-    final name = 'sub_v3_${hash.toRadixString(16)}.json';
+    final name = 'sub_v4_${hash.toRadixString(16)}.json';
     _activeCacheFileName = name;
     return name;
   }
@@ -2476,20 +2476,29 @@ class _PlayerPageState extends State<PlayerPage> {
 
     int foundSeg = -1;
     int foundKotoba = -1;
+    double bestDur = double.infinity;
+
     for (int i = 0; i < _segments.length; i++) {
       final seg = _segments[i];
       if (pos >= seg.start && pos <= seg.end) {
-        foundSeg = i;
-        for (int j = 0; j < seg.kotoba.length; j++) {
-          final k = seg.kotoba[j];
-          // Breath gate: jika pos berada di celah hening antar kata (>250ms),
-          // foundKotoba tetap -1 agar shadow highlight mati selama napas/jeda.
-          if (pos >= k.start && pos <= k.end) {
-            foundKotoba = j;
-            break;
-          }
+        final dur = seg.end - seg.start;
+        if (dur < bestDur) {
+          bestDur = dur;
+          foundSeg = i;
         }
-        break;
+      }
+    }
+
+    if (foundSeg >= 0) {
+      final seg = _segments[foundSeg];
+      for (int j = 0; j < seg.kotoba.length; j++) {
+        final k = seg.kotoba[j];
+        // Breath gate: jika pos berada di celah hening antar kata (>250ms),
+        // foundKotoba tetap -1 agar garis bawah highlight mati selama napas/jeda.
+        if (pos >= k.start && pos <= k.end) {
+          foundKotoba = j;
+          break;
+        }
       }
     }
 
@@ -3288,6 +3297,7 @@ Aturan ketat:
 - "start" dan "end" WAJIB angka detik relatif mulai dari 0.0 sampai maksimal ${chunkLen.toStringAsFixed(1)}.
 - DILARANG menghasilkan timestamp yang melebihi ${chunkLen.toStringAsFixed(1)} detik.
 - WAJIB PECAH MENJADI KALIMAT PENDEK: setiap 1 kalimat atau jeda napas menjadi 1 item JSON terpisah (durasi ideal 2-7 detik, maksimal 8 detik per item).
+- Untuk audio 60 detik, rata-rata WAJIB menghasilkan 10-25 objek segmen. DILARANG menggabungkan beberapa kalimat berbeda ke dalam 1 objek JSON.
 - "japanese" diisi teks asli kalimat bahasa Inggris lengkap.
 - "reading" dan "romaji" dikosongkan ("").
 - "kotoba" berisi SEMUA kata bahasa Inggris dalam kalimat secara berurutan dari awal sampai akhir.
@@ -3326,6 +3336,7 @@ Aturan ketat:
 - "start" dan "end" WAJIB angka detik relatif mulai dari 0.0 sampai maksimal ${chunkLen.toStringAsFixed(1)}.
 - DILARANG menghasilkan timestamp yang melebihi ${chunkLen.toStringAsFixed(1)} detik.
 - WAJIB PECAH MENJADI KALIMAT PENDEK: setiap 1 kalimat atau jeda napas menjadi 1 item JSON terpisah (durasi ideal 2-7 detik, maksimal 8 detik per item).
+- Untuk audio 60 detik, rata-rata WAJIB menghasilkan 10-25 objek segmen. DILARANG menggabungkan beberapa kalimat berbeda ke dalam 1 objek JSON.
 - "japanese" harus berupa kalimat lengkap PERSIS sesuai ucapan asli di audio (termasuk slang/kontraksi bila diucapkan).
 - "kotoba" WAJIB berisi 100% semua kata dan partikel dari "japanese" secara berurutan dari awal sampai akhir kalimat. JANGAN PERNAH membuat token spasi kosong atau menulis kata/arti "spasi".
 - "reading" harus berupa Hiragana atau Katakana sesuai bacaan aslinya.
@@ -3416,27 +3427,56 @@ Aturan ketat:
       final list = decoded;
 
       final results = <SubtitleSegment>[];
+      const double maxSegDur = 12.0;
       double lastEnd = 0.0;
+
       for (final e in list) {
         if (e is! Map<String, dynamic>) continue;
         double rawStart = ((e['start'] ?? 0) as num).toDouble();
         double rawEnd = ((e['end'] ?? 0) as num).toDouble();
 
-        if (rawStart < 0) rawStart = lastEnd;
-        if (rawStart > chunkLen) rawStart = lastEnd;
+        if (rawStart < 0 || rawStart > chunkLen) rawStart = lastEnd;
+        if (rawStart < lastEnd - 0.15) rawStart = lastEnd;
         if (rawEnd <= rawStart) {
           rawEnd = (rawStart + 3.0).clamp(0.0, chunkLen).toDouble();
         }
         final double clampedStart = rawStart.clamp(0.0, chunkLen).toDouble();
         final double clampedEnd =
             rawEnd.clamp(clampedStart + 0.3, chunkLen).toDouble();
-        lastEnd = clampedEnd;
 
         final fixedMap = Map<String, dynamic>.from(e);
         fixedMap['start'] = clampedStart;
         fixedMap['end'] = clampedEnd;
         final seg = SubtitleSegment.fromJson(fixedMap, offsetSec);
-        if (seg.japanese.trim().isNotEmpty) {
+        if (seg.japanese.trim().isEmpty) continue;
+
+        final double segDur = seg.end - seg.start;
+        if (segDur > maxSegDur && seg.kotoba.length >= 4) {
+          // Pecah paksa segmen raksasa menjadi potongan <= 12 detik berdasarkan rasio kotoba
+          final int partsCount = (segDur / 8.0).ceil().clamp(2, 12);
+          final int perPart = (seg.kotoba.length / partsCount).ceil();
+          for (int p = 0; p < seg.kotoba.length; p += perPart) {
+            final int endIdx = math.min(p + perPart, seg.kotoba.length);
+            final subKotoba = seg.kotoba.sublist(p, endIdx);
+            final double pStart = seg.start + (p / seg.kotoba.length) * segDur;
+            final double pEnd =
+                seg.start + (endIdx / seg.kotoba.length) * segDur;
+            final subText = subKotoba.map((k) => k.surface).join('');
+            final subSeg = SubtitleSegment(
+              start: pStart,
+              end: pEnd,
+              japanese: subText,
+              reading: subKotoba.map((k) => k.reading).join(''),
+              romaji: subKotoba.map((k) => k.romaji).join(' '),
+              translation: p == 0 ? seg.translation : '...',
+              kotoba: subKotoba,
+            );
+            SubtitleSegment.assignLinearKotobaTiming(subSeg);
+            results.add(subSeg);
+            lastEnd = pEnd - offsetSec;
+          }
+        } else {
+          lastEnd = clampedEnd;
           results.add(seg);
         }
       }
@@ -3567,6 +3607,51 @@ Aturan ketat:
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.delete_sweep_outlined, color: AppColors.silver),
+            tooltip: 'Hapus Cache Video Ini',
+            onPressed: _isProcessing
+                ? null
+                : () async {
+                    final confirm = await showDialog<bool>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: const Text('Hapus Cache Video Ini?'),
+                        content: const Text(
+                          'Cache terjemahan untuk video ini akan dihapus agar bisa diterjemahkan ulang dari awal.',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx, false),
+                            child: const Text('Batal'),
+                          ),
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppColors.danger,
+                              foregroundColor: Colors.white,
+                            ),
+                            onPressed: () => Navigator.pop(ctx, true),
+                            child: const Text('Hapus'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (confirm == true) {
+                      final cf = await _getCacheFile(_selectedVideo.path);
+                      if (await cf.exists()) await cf.delete();
+                      setState(() {
+                        _segments = [];
+                        _isComplete = false;
+                        _completedChunks = 0;
+                        _itemKeys.clear();
+                        _activeSegNotifier.value = -1;
+                        _activeKotobaNotifier.value = -1;
+                        _statusText = 'Cache dihapus. Tekan "Terjemahkan" untuk mulai ulang.';
+                      });
+                      _showSnack('Cache video berhasil dihapus.');
+                    }
+                  },
+          ),
           IconButton(
             icon: Icon(
               Icons.tune,
