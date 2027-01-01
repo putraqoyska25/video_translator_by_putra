@@ -78,51 +78,53 @@ jobs:
               with open(manifest_path, "w", encoding="utf-8") as f:
                   f.write(content)
 
-          def patch_gradle_file(path, is_kts=False):
-              if not os.path.exists(path):
-                  return
-              with open(path, "r", encoding="utf-8") as f:
+          gradle_groovy = "android/app/build.gradle"
+          if os.path.exists(gradle_groovy):
+              with open(gradle_groovy, "r", encoding="utf-8") as f:
                   g = f.read()
-
-              g = re.sub(r'\bminSdk\s*=\s*flutter\.minSdkVersion\b', 'minSdk = 24', g)
-              g = re.sub(r'\bminSdkVersion\s+flutter\.minSdkVersion\b', 'minSdkVersion 24', g)
-              g = re.sub(r'\btargetSdk\s*=\s*flutter\.targetSdkVersion\b', 'targetSdk = 35', g)
-              g = re.sub(r'\btargetSdkVersion\s+flutter\.targetSdkVersion\b', 'targetSdkVersion 35', g)
-              g = re.sub(r'\bcompileSdk\s*=\s*flutter\.compileSdkVersion\b', 'compileSdk = 35', g)
-              g = re.sub(r'\bcompileSdkVersion\s+flutter\.compileSdkVersion\b', 'compileSdkVersion 35', g)
-
+              g = g.replace("minSdk = flutter.minSdkVersion", "minSdk = 24")
+              g = g.replace("minSdkVersion flutter.minSdkVersion", "minSdkVersion 24")
+              g = g.replace("targetSdk = flutter.targetSdkVersion", "targetSdk = 35")
+              g = g.replace("targetSdkVersion flutter.targetSdkVersion", "targetSdkVersion 35")
+              g = g.replace("compileSdk = flutter.compileSdkVersion", "compileSdk = 35")
+              g = g.replace("compileSdkVersion flutter.compileSdkVersion", "compileSdkVersion 35")
               if "pickFirsts" not in g:
-                  if is_kts:
-                      block = 'android {\n    packaging {\n        jniLibs {\n            pickFirsts += listOf("**/*.so")\n        }\n    }'
-                  else:
-                      block = "android {\n    packaging {\n        jniLibs {\n            pickFirsts += ['**/*.so']\n        }\n    }"
-                  g = re.sub(r'android\s*\{', block, g, count=1)
-
-              with open(path, "w", encoding="utf-8") as f:
+                  g = g.replace(
+                      "android {",
+                      "android {\n    packaging {\n        jniLibs {\n            pickFirsts += ['**/*.so']\n        }\n    }",
+                      1,
+                  )
+              with open(gradle_groovy, "w", encoding="utf-8") as f:
                   f.write(g)
 
-          patch_gradle_file("android/app/build.gradle", is_kts=False)
-          patch_gradle_file("android/app/build.gradle.kts", is_kts=True)
+          gradle_kts = "android/app/build.gradle.kts"
+          if os.path.exists(gradle_kts):
+              with open(gradle_kts, "r", encoding="utf-8") as f:
+                  gk = f.read()
+              gk = gk.replace("minSdk = flutter.minSdkVersion", "minSdk = 24")
+              gk = gk.replace("targetSdk = flutter.targetSdkVersion", "targetSdk = 35")
+              gk = gk.replace("compileSdk = flutter.compileSdkVersion", "compileSdk = 35")
+              if "pickFirsts" not in gk:
+                  gk = gk.replace(
+                      "android {",
+                      'android {\n    packaging {\n        jniLibs {\n            pickFirsts += listOf("**/*.so")\n        }\n    }',
+                      1,
+                  )
+              with open(gradle_kts, "w", encoding="utf-8") as f:
+                  f.write(gk)
           EOF
 
       - name: Get packages
         run: flutter pub get
 
-      - name: Verify app icon asset
-        run: |
-          if [ ! -f "assets/app_icon.png" ]; then
-            echo "ERROR: assets/app_icon.png tidak ditemukan!"
-            exit 1
-          fi
-
       - name: Generate App Icon
         run: dart run flutter_launcher_icons
 
       - name: Build APK Release
-        run: flutter build apk --release --target-platform android-arm64
+        run: flutter build apk --release --split-per-abi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: jp-video-translator-apk
-          path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          path: build/app/outputs/flutter-apk/*.apk
