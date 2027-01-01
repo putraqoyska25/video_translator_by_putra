@@ -306,7 +306,7 @@ class KotobaItem {
 
 class SubtitleSegment {
   final double start;
-  double end;
+  final double end;
   final String japanese;
   final String reading;
   final String romaji;
@@ -322,6 +322,26 @@ class SubtitleSegment {
     required this.translation,
     required this.kotoba,
   });
+
+  SubtitleSegment copyWith({
+    double? start,
+    double? end,
+    String? japanese,
+    String? reading,
+    String? romaji,
+    String? translation,
+    List<KotobaItem>? kotoba,
+  }) {
+    return SubtitleSegment(
+      start: start ?? this.start,
+      end: end ?? this.end,
+      japanese: japanese ?? this.japanese,
+      reading: reading ?? this.reading,
+      romaji: romaji ?? this.romaji,
+      translation: translation ?? this.translation,
+      kotoba: kotoba ?? this.kotoba,
+    );
+  }
 
   factory SubtitleSegment.fromJson(Map<String, dynamic> json, double offset) {
     final rawKotoba = json['kotoba'];
@@ -2126,6 +2146,7 @@ class _PlayerPageState extends State<PlayerPage> {
   ];
   static const String _whisperFolderName = 'sherpa-onnx-whisper-tiny';
   static const List<double> _speedOptions = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+  static const int _maxTrackedItemKeys = 8;
 
   VideoPlayerController? _videoController;
   late File _selectedVideo;
@@ -2191,6 +2212,22 @@ class _PlayerPageState extends State<PlayerPage> {
     _activeKotobaNotifier.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  GlobalKey _keyForSegment(int index, {int? focusIndex}) {
+    final existing = _itemKeys[index];
+    if (existing != null) return existing;
+    final key = GlobalKey();
+    _itemKeys[index] = key;
+    if (_itemKeys.length > _maxTrackedItemKeys) {
+      final center = focusIndex ?? _activeSegNotifier.value;
+      final keysByDistance = _itemKeys.keys.toList()
+        ..sort((a, b) => (a - center).abs().compareTo((b - center).abs()));
+      for (final k in keysByDistance.skip(_maxTrackedItemKeys)) {
+        _itemKeys.remove(k);
+      }
+    }
+    return key;
   }
 
   Future<void> _loadSyncOffset() async {
@@ -2435,9 +2472,6 @@ class _PlayerPageState extends State<PlayerPage> {
             .map((e) => SubtitleSegment.fromJson(e as Map<String, dynamic>, 0))
             .toList();
         _itemKeys.clear();
-        for (int i = 0; i < loaded.length; i++) {
-          _itemKeys[i] = GlobalKey();
-        }
         if (!mounted) return;
         setState(() {
           _segments = loaded;
@@ -2545,40 +2579,28 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   void _scrollToSegment(int index) {
-    final key = _itemKeys[index];
-    final ctx = key?.currentContext;
-    if (ctx != null) {
-      Scrollable.ensureVisible(
-        ctx,
-        duration: const Duration(milliseconds: 190),
-        curve: Curves.easeOutCubic,
-        alignment: 0.11,
-      );
-      return;
-    }
-    if (_scrollController.hasClients) {
-      final double maxScroll = _scrollController.position.maxScrollExtent;
-      final double estOffset = _segments.isNotEmpty
-          ? (index / _segments.length) * maxScroll
-          : 0.0;
-      _scrollController
-          .animateTo(
-        estOffset.clamp(0.0, maxScroll).toDouble(),
-        duration: const Duration(milliseconds: 240),
-        curve: Curves.easeOutCubic,
-      )
-          .then((_) {
-        final ctx2 = _itemKeys[index]?.currentContext;
-        if (ctx2 != null && ctx2.mounted) {
-          Scrollable.ensureVisible(
-            ctx2,
-            duration: const Duration(milliseconds: 140),
-            curve: Curves.easeOutCubic,
-            alignment: 0.11,
-          );
-        }
-      });
-    }
+    if (!_scrollController.hasClients || _segments.isEmpty) return;
+    final double maxScroll = _scrollController.position.maxScrollExtent;
+    final double estOffset =
+        ((index / _segments.length) * maxScroll).clamp(0.0, maxScroll).toDouble();
+
+    _scrollController
+        .animateTo(
+      estOffset,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    )
+        .then((_) {
+      final ctx = _itemKeys[index]?.currentContext;
+      if (ctx != null && ctx.mounted) {
+        Scrollable.ensureVisible(
+          ctx,
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOutCubic,
+          alignment: 0.11,
+        );
+      }
+    });
   }
 
   void _showOffsetDialog() {
@@ -2672,7 +2694,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   // Deteksi segmen suara aktif menggunakan RMS energy + histeresis anti-kedip
-  List<Map<String, double>> _detectSpeechRanges(
+  List> _detectSpeechRanges(
     List<double> samples,
     int sampleRate,
   ) {
@@ -2696,7 +2718,7 @@ class _PlayerPageState extends State<PlayerPage> {
     if (maxRms <= 0.002) return [];
     final double threshold = math.max(0.012, maxRms * 0.14);
 
-    final List<Map<String, double>> ranges = [];
+    final List> ranges = [];
     bool inSpeech = false;
     int speechStartIdx = 0;
     int silenceCount = 0;
@@ -3077,12 +3099,14 @@ class _PlayerPageState extends State<PlayerPage> {
           }
           allSegments.sort((a, b) => a.start.compareTo(b.start));
 
-          // Pastikan timeline monoton naik tanpa tumpang tindih
+          // Pastikan timeline monoton naik tanpa tumpang tindih (via copyWith)
           for (int k = 0; k < allSegments.length - 1; k++) {
             final cur = allSegments[k];
             final nxt = allSegments[k + 1];
             if (cur.end > nxt.start - 0.05) {
-              cur.end = math.max(cur.start + 0.1, nxt.start - 0.05);
+              final trimmedEnd =
+                  math.max(cur.start + 0.1, nxt.start - 0.05).toDouble();
+              allSegments[k] = cur.copyWith(end: trimmedEnd);
             }
           }
 
@@ -3108,9 +3132,6 @@ class _PlayerPageState extends State<PlayerPage> {
           );
 
           _itemKeys.clear();
-          for (int idx = 0; idx < allSegments.length; idx++) {
-            _itemKeys[idx] = GlobalKey();
-          }
 
           if (mounted) {
             setState(() {
@@ -3439,7 +3460,7 @@ Aturan ketat:
       final parts = candidates[0]['content']?['parts'] as List<dynamic>?;
       if (parts == null || parts.isEmpty) return [];
       final rawText = parts
-          .whereType<Map<String, dynamic>>()
+          .whereType>()
           .map((p) => p['text']?.toString() ?? '')
           .join('\n')
           .trim();
@@ -4063,10 +4084,14 @@ Aturan ketat:
                     itemCount: _segments.length,
                     itemBuilder: (context, index) {
                       final seg = _segments[index];
-                      final key =
-                          _itemKeys.putIfAbsent(index, () => GlobalKey());
+                      final activeIdx = _activeSegNotifier.value;
+                      final bool nearActive = activeIdx >= 0 &&
+                          (index - activeIdx).abs() <= 3;
+                      final Key? itemKey = nearActive
+                          ? _keyForSegment(index, focusIndex: activeIdx)
+                          : null;
                       return _SubtitleCard(
-                        key: key,
+                        key: itemKey,
                         index: index,
                         seg: seg,
                         sourceLang: _sourceLang,
