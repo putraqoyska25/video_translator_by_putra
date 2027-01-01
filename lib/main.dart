@@ -306,7 +306,7 @@ class KotobaItem {
 
 class SubtitleSegment {
   final double start;
-  final double end;
+  double end;
   final String japanese;
   final String reading;
   final String romaji;
@@ -2094,7 +2094,7 @@ class _SubtitleCard extends StatelessWidget {
 }
 
 // =====================================================================
-// HALAMAN PEMUTAR & PENERJEMAH VIDEO (RMS GATE + OFFSET + CACHE V3)
+// HALAMAN PEMUTAR & PENERJEMAH VIDEO (RMS GATE + OFFSET + CACHE V6)
 // =====================================================================
 class PlayerPage extends StatefulWidget {
   final File initialVideoFile;
@@ -2138,6 +2138,7 @@ class _PlayerPageState extends State<PlayerPage> {
   final ValueNotifier<int> _activeKotobaNotifier = ValueNotifier<int>(-1);
 
   double _currentPosition = 0.0;
+  double _lastRawPos = 0.0;
   double _videoDuration = 0.0;
   bool _isDraggingSlider = false;
   double _sliderValue = 0.0;
@@ -2298,7 +2299,7 @@ class _PlayerPageState extends State<PlayerPage> {
       hash ^= videoPath.codeUnitAt(i);
       hash = (hash * 0x01000193) & 0x7fffffff;
     }
-    final name = 'sub_v5_${hash.toRadixString(16)}.json';
+    final name = 'sub_v6_${hash.toRadixString(16)}.json';
     _activeCacheFileName = name;
     return name;
   }
@@ -2398,6 +2399,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _videoController = controller;
       _videoDuration = controller.value.duration.inMilliseconds / 1000.0;
       _currentPosition = 0.0;
+      _lastRawPos = 0.0;
       _sliderValue = 0.0;
       _positionNotifier.value = 0.0;
       _statusText = 'Video dimuat: $displayName';
@@ -2457,6 +2459,8 @@ class _PlayerPageState extends State<PlayerPage> {
 
     final rawPos = controller.value.position.inMilliseconds / 1000.0;
     final dur = controller.value.duration.inMilliseconds / 1000.0;
+    final bool isSeekingBackward = rawPos < _lastRawPos - 0.35;
+    _lastRawPos = rawPos;
 
     if (!_isDraggingSlider) {
       final clamped = dur > 0 ? rawPos.clamp(0.0, dur).toDouble() : 0.0;
@@ -2487,6 +2491,13 @@ class _PlayerPageState extends State<PlayerPage> {
           foundSeg = i;
         }
       }
+    }
+
+    if (!isSeekingBackward &&
+        foundSeg >= 0 &&
+        _activeSegNotifier.value >= 0 &&
+        foundSeg < _activeSegNotifier.value) {
+      foundSeg = _activeSegNotifier.value;
     }
 
     if (foundSeg >= 0) {
@@ -3047,8 +3058,8 @@ class _PlayerPageState extends State<PlayerPage> {
           final double chunkCoreEnd = startSec + _chunkSeconds;
           for (final seg in chunkSegments) {
             if (seg.japanese.trim().isEmpty) continue;
-            // Hindari segmen dari ekor overlap chunk sebelumnya bertabrakan dengan chunk baru
-            if (i < totalChunks - 1 && seg.start >= chunkCoreEnd + 1.5) continue;
+            // Pangkas overlap di chunkCoreEnd + 0.5 agar tidak bertabrakan dengan chunk berikutnya
+            if (i < totalChunks - 1 && seg.start >= chunkCoreEnd + 0.5) continue;
 
             final normSeg = normalizeTextForCompare(seg.japanese);
             final bool isDuplicate = allSegments.any((existing) {
@@ -3065,6 +3076,15 @@ class _PlayerPageState extends State<PlayerPage> {
             }
           }
           allSegments.sort((a, b) => a.start.compareTo(b.start));
+
+          // Pastikan timeline monoton naik tanpa tumpang tindih
+          for (int k = 0; k < allSegments.length - 1; k++) {
+            final cur = allSegments[k];
+            final nxt = allSegments[k + 1];
+            if (cur.end > nxt.start - 0.05) {
+              cur.end = math.max(cur.start + 0.1, nxt.start - 0.05);
+            }
+          }
 
           if (allSegments.isNotEmpty) {
             final lastThree = allSegments.length >= 3
