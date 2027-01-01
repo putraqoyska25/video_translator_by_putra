@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:archive/archive_io.dart';
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
@@ -16,6 +17,26 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 import 'package:video_player/video_player.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+
+// =====================================================================
+// PALET TEMA BARU: BIRU - HITAM - PERAK - PUTIH LEMBUT
+// =====================================================================
+class AppColors {
+  static const Color bg = Color(0xFF0A0E14); // Hitam kebiruan lembut
+  static const Color surface = Color(0xFF121822); // Kartu utama
+  static const Color surfaceElevated = Color(0xFF182230); // Kartu aktif / dialog
+  static const Color surfaceDark = Color(0xFF0E141D); // Bar / player controls
+  static const Color border = Color(0xFF223044); // Garis tipis
+  static const Color accent = Color(0xFF4A89DC); // Biru lembut utama
+  static const Color accentSoft = Color(0xFF6AA6F8); // Biru terang lembut
+  static const Color accentDeep = Color(0xFF1E3A5F); // Biru gelap untuk badge/chip
+  static const Color highlightBg = Color(0xFF3B74C4); // Shadow highlight aktif
+  static const Color silver = Color(0xFFC8D2DF); // Perak lembut
+  static const Color textPrimary = Color(0xFFF2F6FA); // Putih lembut
+  static const Color textSecondary = Color(0xFF9FB0C4); // Abu perak
+  static const Color textMuted = Color(0xFF6B7C93); // Abu redup
+  static const Color danger = Color(0xFFE06C75); // Merah lembut
+}
 
 final FlutterLocalNotificationsPlugin localNotifications =
     FlutterLocalNotificationsPlugin();
@@ -100,11 +121,22 @@ class JpVideoTranslatorApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark().copyWith(
         colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFFC9A44C),
+          seedColor: AppColors.accent,
           brightness: Brightness.dark,
+        ).copyWith(
+          primary: AppColors.accent,
+          secondary: AppColors.silver,
+          surface: AppColors.surface,
         ),
-        scaffoldBackgroundColor: const Color(0xFF0B0B0C),
-        cardColor: const Color(0xFF151517),
+        scaffoldBackgroundColor: AppColors.bg,
+        cardColor: AppColors.surface,
+        appBarTheme: const AppBarTheme(
+          backgroundColor: AppColors.surface,
+          foregroundColor: AppColors.textPrimary,
+          elevation: 0,
+        ),
+        dialogBackgroundColor: AppColors.surfaceElevated,
+        dividerColor: AppColors.border,
       ),
       home: const HomeShellPage(),
     );
@@ -153,6 +185,7 @@ class TranslatedVideoRecord {
   final bool isComplete;
   final bool hasOfflineAlignment;
   final int updatedAt;
+  final String fileFingerprint; // Ukuran + penanda awal/akhir untuk relocate
 
   TranslatedVideoRecord({
     required this.videoPath,
@@ -166,6 +199,7 @@ class TranslatedVideoRecord {
     required this.isComplete,
     required this.hasOfflineAlignment,
     required this.updatedAt,
+    this.fileFingerprint = '',
   });
 
   factory TranslatedVideoRecord.fromJson(Map<String, dynamic> json) =>
@@ -181,6 +215,7 @@ class TranslatedVideoRecord {
         isComplete: (json['isComplete'] ?? false) as bool,
         hasOfflineAlignment: (json['hasOfflineAlignment'] ?? false) as bool,
         updatedAt: (json['updatedAt'] ?? 0) as int,
+        fileFingerprint: (json['fileFingerprint'] ?? '').toString(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -195,12 +230,20 @@ class TranslatedVideoRecord {
         'isComplete': isComplete,
         'hasOfflineAlignment': hasOfflineAlignment,
         'updatedAt': updatedAt,
+        'fileFingerprint': fileFingerprint,
       };
 
-  TranslatedVideoRecord copyWith({String? folderId, bool clearFolder = false}) {
+  TranslatedVideoRecord copyWith({
+    String? videoPath,
+    String? videoName,
+    String? folderId,
+    bool clearFolder = false,
+    String? fileFingerprint,
+    int? updatedAt,
+  }) {
     return TranslatedVideoRecord(
-      videoPath: videoPath,
-      videoName: videoName,
+      videoPath: videoPath ?? this.videoPath,
+      videoName: videoName ?? this.videoName,
       cacheFileName: cacheFileName,
       folderId: clearFolder ? null : (folderId ?? this.folderId),
       sourceLang: sourceLang,
@@ -209,7 +252,8 @@ class TranslatedVideoRecord {
       durationSec: durationSec,
       isComplete: isComplete,
       hasOfflineAlignment: hasOfflineAlignment,
-      updatedAt: updatedAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+      fileFingerprint: fileFingerprint ?? this.fileFingerprint,
     );
   }
 }
@@ -219,9 +263,10 @@ class KotobaItem {
   final String reading;
   final String romaji;
   final String meaning;
-  final String detail; // penjelasan lengkap & arti lain untuk pop-up
+  final String detail;
   double start;
   double end;
+  bool hasPauseAfter;
 
   KotobaItem({
     required this.surface,
@@ -231,6 +276,7 @@ class KotobaItem {
     this.detail = '',
     this.start = 0.0,
     this.end = 0.0,
+    this.hasPauseAfter = false,
   });
 
   factory KotobaItem.fromJson(Map<String, dynamic> json) {
@@ -242,6 +288,7 @@ class KotobaItem {
       detail: (json['detail'] ?? '').toString(),
       start: ((json['start'] ?? 0) as num).toDouble(),
       end: ((json['end'] ?? 0) as num).toDouble(),
+      hasPauseAfter: (json['hasPauseAfter'] ?? false) as bool,
     );
   }
 
@@ -253,6 +300,7 @@ class KotobaItem {
         'detail': detail,
         'start': start,
         'end': end,
+        'hasPauseAfter': hasPauseAfter,
       };
 }
 
@@ -302,13 +350,13 @@ class SubtitleSegment {
     final bool hasKotobaTime =
         seg.kotoba.isNotEmpty && seg.kotoba.any((k) => k.end > k.start);
     if (!hasKotobaTime && seg.kotoba.isNotEmpty) {
-      _assignLinearKotobaTiming(seg);
+      assignLinearKotobaTiming(seg);
     }
 
     return seg;
   }
 
-  static void _assignLinearKotobaTiming(SubtitleSegment seg) {
+  static void assignLinearKotobaTiming(SubtitleSegment seg) {
     final totalDur = (seg.end - seg.start).clamp(0.1, 60.0).toDouble();
     int totalWeight = 0;
     for (final k in seg.kotoba) {
@@ -323,6 +371,7 @@ class SubtitleSegment {
       final dur = totalDur * (weight / totalWeight);
       k.start = cursor;
       k.end = (i == seg.kotoba.length - 1) ? seg.end : (cursor + dur);
+      k.hasPauseAfter = false;
       cursor = k.end;
     }
   }
@@ -336,6 +385,42 @@ class SubtitleSegment {
         'translation': translation,
         'kotoba': kotoba.map((e) => e.toJson()).toList(),
       };
+}
+
+Future<String> computeFileFingerprint(File file) async {
+  try {
+    final len = await file.length();
+    final raf = await file.open();
+    try {
+      final headLen = math.min(64, len);
+      final head = await raf.read(headLen);
+      List<int> tail = [];
+      if (len > 128) {
+        await raf.setPosition(len - 64);
+        tail = await raf.read(64);
+      }
+      int h = 0x811c9dc5;
+      for (final b in head) {
+        h ^= b;
+        h = (h * 0x01000193) & 0x7fffffff;
+      }
+      for (final b in tail) {
+        h ^= b;
+        h = (h * 0x01000193) & 0x7fffffff;
+      }
+      return '${len}_${h.toRadixString(16)}';
+    } finally {
+      await raf.close();
+    }
+  } catch (_) {
+    return '';
+  }
+}
+
+String normalizeTextForCompare(String s) {
+  return s
+      .toLowerCase()
+      .replaceAll(RegExp(r'[\s、。！？・「」『』（）\(\)\[\]\.,!\?…―〜～]+'), '');
 }
 
 String fmtDuration(double seconds) {
@@ -635,7 +720,12 @@ class _HomeShellPageState extends State<HomeShellPage> {
 
   void _showSnack(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: AppColors.surfaceElevated,
+        content: Text(msg, style: const TextStyle(color: AppColors.textPrimary)),
+      ),
+    );
   }
 
   Future<void> _openNewVideoProject() async {
@@ -656,10 +746,91 @@ class _HomeShellPageState extends State<HomeShellPage> {
     await _loadAllData();
   }
 
+  Future<void> _relocateVideoForRecord(TranslatedVideoRecord rec) async {
+    final result = await FilePicker.platform.pickFiles(type: FileType.video);
+    if (result == null || result.files.single.path == null) return;
+
+    final newFile = File(result.files.single.path!);
+    final newName = result.files.single.name;
+    final newFp = await computeFileFingerprint(newFile);
+
+    final bool fpMismatch = rec.fileFingerprint.isNotEmpty &&
+        newFp.isNotEmpty &&
+        rec.fileFingerprint != newFp;
+
+    if (fpMismatch && mounted) {
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Ukuran / File Berbeda'),
+          content: const Text(
+            'Sidik jari file yang dipilih berbeda dari video sebelumnya. Tetap hubungkan dengan cache terjemahan ini?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Batal'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.accent,
+                foregroundColor: AppColors.textPrimary,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Tetap Hubungkan'),
+            ),
+          ],
+        ),
+      );
+      if (proceed != true) return;
+    }
+
+    final idx = _library.indexWhere((r) => r.cacheFileName == rec.cacheFileName);
+    if (idx >= 0) {
+      _library[idx] = _library[idx].copyWith(
+        videoPath: newFile.path,
+        videoName: newName,
+        fileFingerprint: newFp,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      );
+      await _saveLibrary();
+      if (mounted) setState(() {});
+      _showSnack('Video berhasil dihubungkan ulang ke cache terjemahan.');
+      await _openExistingRecord(_library[idx]);
+    }
+  }
+
   Future<void> _openExistingRecord(TranslatedVideoRecord rec) async {
     final file = File(rec.videoPath);
     if (!await file.exists()) {
-      _showSnack('File video asli sudah dipindah atau dihapus dari HP.');
+      if (!mounted) return;
+      final wantRelocate = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('File Video Tidak Ditemukan'),
+          content: Text(
+            'Riwayat dan cache terjemahan "${rec.videoName}" masih tersimpan aman, tetapi file video aslinya sudah dipindah, diganti nama, atau izinnya berubah.\n\nIngin hubungkan ulang file video .mp4 sekarang?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Nanti'),
+            ),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.accent,
+                foregroundColor: AppColors.textPrimary,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              icon: const Icon(Icons.link, size: 18),
+              label: const Text('Hubungkan Ulang'),
+            ),
+          ],
+        ),
+      );
+      if (wantRelocate == true) {
+        await _relocateVideoForRecord(rec);
+      }
       return;
     }
     if (!mounted) return;
@@ -671,6 +842,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
           initialVideoName: rec.videoName,
           initialFolderId: rec.folderId,
           initialSourceLang: rec.sourceLang,
+          explicitCacheFileName: rec.cacheFileName,
         ),
       ),
     );
@@ -711,7 +883,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
             },
             child: const Row(
               children: [
-                Icon(Icons.folder_off_outlined, size: 18),
+                Icon(Icons.folder_off_outlined, size: 18, color: AppColors.silver),
                 SizedBox(width: 8),
                 Text('Tanpa Folder'),
               ],
@@ -732,7 +904,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
               },
               child: Row(
                 children: [
-                  const Icon(Icons.folder, color: Color(0xFFE2C275), size: 18),
+                  const Icon(Icons.folder, color: AppColors.accentSoft, size: 18),
                   const SizedBox(width: 8),
                   Text(f.name),
                 ],
@@ -759,7 +931,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.redAccent,
+              backgroundColor: AppColors.danger,
               foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.pop(ctx, true),
@@ -805,8 +977,8 @@ class _HomeShellPageState extends State<HomeShellPage> {
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFC9A44C),
-              foregroundColor: const Color(0xFF0B0B0C),
+              backgroundColor: AppColors.accent,
+              foregroundColor: AppColors.textPrimary,
             ),
             onPressed: () async {
               final name = ctrl.text.trim();
@@ -847,8 +1019,8 @@ class _HomeShellPageState extends State<HomeShellPage> {
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFC9A44C),
-              foregroundColor: const Color(0xFF0B0B0C),
+              backgroundColor: AppColors.accent,
+              foregroundColor: AppColors.textPrimary,
             ),
             onPressed: () async {
               final newName = ctrl.text.trim();
@@ -884,7 +1056,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.redAccent,
+              backgroundColor: AppColors.danger,
               foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.pop(ctx, true),
@@ -928,7 +1100,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
                 const SizedBox(height: 4),
                 const Text(
                   'Jika punya lebih dari 1 key, pisahkan dengan Enter untuk rotasi otomatis.',
-                  style: TextStyle(fontSize: 11, color: Colors.white70),
+                  style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
                 ),
                 const SizedBox(height: 8),
                 TextField(
@@ -939,7 +1111,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
                     hintText: 'AIzaSy...',
                   ),
                 ),
-                const Divider(height: 24, color: Colors.white24),
+                const Divider(height: 24, color: AppColors.border),
                 const Text(
                   'Model Offline Alignment (Sherpa-ONNX)',
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
@@ -949,7 +1121,9 @@ class _HomeShellPageState extends State<HomeShellPage> {
                   _modelStatusText,
                   style: TextStyle(
                     fontSize: 12,
-                    color: _modelReady ? const Color(0xFFE2C275) : Colors.white70,
+                    color: _modelReady
+                        ? AppColors.accentSoft
+                        : AppColors.textSecondary,
                   ),
                 ),
                 if (_isDownloadingModel) ...[
@@ -958,14 +1132,15 @@ class _HomeShellPageState extends State<HomeShellPage> {
                     value: _modelDownloadProgress > 0
                         ? _modelDownloadProgress
                         : null,
-                    color: const Color(0xFFC9A44C),
+                    color: AppColors.accentSoft,
+                    backgroundColor: AppColors.border,
                   ),
                 ],
                 const SizedBox(height: 8),
                 ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF2B2518),
-                    foregroundColor: const Color(0xFFF3D88B),
+                    backgroundColor: AppColors.accentDeep,
+                    foregroundColor: AppColors.textPrimary,
                   ),
                   onPressed: _isDownloadingModel
                       ? null
@@ -990,8 +1165,8 @@ class _HomeShellPageState extends State<HomeShellPage> {
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFC9A44C),
-                foregroundColor: const Color(0xFF0B0B0C),
+                backgroundColor: AppColors.accent,
+                foregroundColor: AppColors.textPrimary,
               ),
               onPressed: () async {
                 await _saveApiKeys(controller.text);
@@ -1009,13 +1184,14 @@ class _HomeShellPageState extends State<HomeShellPage> {
   Widget _buildVideoCard(TranslatedVideoRecord rec) {
     final isSelected = _selectedPaths.contains(rec.videoPath);
     final langBadge = rec.sourceLang == 'en' ? 'EN→ID' : 'JP→ID';
+    final bool fileExists = File(rec.videoPath).existsSync();
     return Card(
-      color: isSelected ? const Color(0xFF262115) : const Color(0xFF151517),
+      color: isSelected ? AppColors.surfaceElevated : AppColors.surface,
       margin: const EdgeInsets.only(bottom: 10),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
         side: BorderSide(
-          color: isSelected ? const Color(0xFFC9A44C) : Colors.white10,
+          color: isSelected ? AppColors.accentSoft : AppColors.border,
           width: isSelected ? 1.5 : 1.0,
         ),
       ),
@@ -1034,11 +1210,22 @@ class _HomeShellPageState extends State<HomeShellPage> {
           child: Row(
             children: [
               Container(
-                width: 60,
-                height: 60,
+                width: 58,
+                height: 58,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF1F1B14),
-                  borderRadius: BorderRadius.circular(10),
+                  gradient: LinearGradient(
+                    colors: fileExists
+                        ? const [Color(0xFF1A2A40), Color(0xFF23426B)]
+                        : const [Color(0xFF2A1D22), Color(0xFF3A242B)],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(29),
+                  border: Border.all(
+                    color: fileExists
+                        ? AppColors.accent.withOpacity(0.45)
+                        : AppColors.danger.withOpacity(0.5),
+                  ),
                 ),
                 child: Center(
                   child: _isSelecting
@@ -1047,16 +1234,20 @@ class _HomeShellPageState extends State<HomeShellPage> {
                               ? Icons.check_circle
                               : Icons.radio_button_unchecked,
                           color: isSelected
-                              ? const Color(0xFFE2C275)
-                              : Colors.white54,
-                          size: 28,
+                              ? AppColors.accentSoft
+                              : AppColors.silver,
+                          size: 26,
                         )
                       : Icon(
-                          rec.isComplete ? Icons.play_circle_fill : Icons.timelapse,
-                          color: rec.isComplete
-                              ? const Color(0xFFC9A44C)
-                              : const Color(0xFFF3D88B),
-                          size: 32,
+                          !fileExists
+                              ? Icons.link_off
+                              : (rec.isComplete
+                                  ? Icons.play_arrow_rounded
+                                  : Icons.timelapse),
+                          color: !fileExists
+                              ? AppColors.danger
+                              : AppColors.textPrimary,
+                          size: 30,
                         ),
                 ),
               ),
@@ -1070,16 +1261,18 @@ class _HomeShellPageState extends State<HomeShellPage> {
                         Text(
                           fmtDateShort(rec.updatedAt),
                           style: const TextStyle(
-                              fontSize: 11, color: Colors.white54),
+                            fontSize: 11,
+                            color: AppColors.textMuted,
+                          ),
                         ),
                         const SizedBox(width: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 5, vertical: 1),
+                              horizontal: 6, vertical: 1.5),
                           decoration: BoxDecoration(
                             color: rec.sourceLang == 'en'
-                                ? Colors.blueGrey.shade800
-                                : const Color(0xFF3A311A),
+                                ? const Color(0xFF1B2E3B)
+                                : AppColors.accentDeep,
                             borderRadius: BorderRadius.circular(4),
                           ),
                           child: Text(
@@ -1088,14 +1281,33 @@ class _HomeShellPageState extends State<HomeShellPage> {
                               fontSize: 9.5,
                               fontWeight: FontWeight.bold,
                               color: rec.sourceLang == 'en'
-                                  ? Colors.lightBlueAccent
-                                  : const Color(0xFFF3D88B),
+                                  ? const Color(0xFF7FD1E8)
+                                  : AppColors.accentSoft,
                             ),
                           ),
                         ),
+                        if (!fileExists) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 5, vertical: 1.5),
+                            decoration: BoxDecoration(
+                              color: AppColors.danger.withOpacity(0.2),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: const Text(
+                              'Hilang',
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.danger,
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 3),
                     Text(
                       rec.videoName,
                       maxLines: 1,
@@ -1103,6 +1315,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
                       style: const TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.bold,
+                        color: AppColors.textPrimary,
                       ),
                     ),
                     const SizedBox(height: 4),
@@ -1113,8 +1326,8 @@ class _HomeShellPageState extends State<HomeShellPage> {
                       style: TextStyle(
                         fontSize: 11,
                         color: rec.isComplete
-                            ? Colors.white60
-                            : const Color(0xFFE2C275),
+                            ? AppColors.textSecondary
+                            : AppColors.accentSoft,
                       ),
                     ),
                   ],
@@ -1122,15 +1335,27 @@ class _HomeShellPageState extends State<HomeShellPage> {
               ),
               if (!_isSelecting)
                 PopupMenuButton<String>(
-                  icon: const Icon(Icons.more_vert, color: Colors.white70),
+                  icon: const Icon(Icons.more_vert, color: AppColors.silver),
                   onSelected: (val) async {
-                    if (val == 'move') {
+                    if (val == 'relocate') {
+                      await _relocateVideoForRecord(rec);
+                    } else if (val == 'move') {
                       await _movePathsToFolder({rec.videoPath});
                     } else if (val == 'delete') {
                       await _confirmDeleteVideos({rec.videoPath});
                     }
                   },
                   itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'relocate',
+                      child: Row(
+                        children: [
+                          Icon(Icons.link, size: 18, color: AppColors.accentSoft),
+                          SizedBox(width: 8),
+                          Text('Hubungkan Ulang Video'),
+                        ],
+                      ),
+                    ),
                     PopupMenuItem(
                       value: 'move',
                       child: Row(
@@ -1146,11 +1371,11 @@ class _HomeShellPageState extends State<HomeShellPage> {
                       child: Row(
                         children: [
                           Icon(Icons.delete_outline,
-                              size: 18, color: Colors.redAccent),
+                              size: 18, color: AppColors.danger),
                           SizedBox(width: 8),
                           Text(
                             'Hapus',
-                            style: TextStyle(color: Colors.redAccent),
+                            style: TextStyle(color: AppColors.danger),
                           ),
                         ],
                       ),
@@ -1171,14 +1396,18 @@ class _HomeShellPageState extends State<HomeShellPage> {
         Container(
           decoration: BoxDecoration(
             gradient: const LinearGradient(
-              colors: [Color(0xFF9F7E33), Color(0xFFD6B566)],
+              colors: [Color(0xFF1A355B), Color(0xFF2B5288)],
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
             ),
             borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: AppColors.accentSoft.withOpacity(0.35),
+              width: 1.1,
+            ),
             boxShadow: [
               BoxShadow(
-                color: const Color(0xFFC9A44C).withOpacity(0.22),
+                color: AppColors.accent.withOpacity(0.18),
                 blurRadius: 14,
                 offset: const Offset(0, 6),
               ),
@@ -1193,21 +1422,27 @@ class _HomeShellPageState extends State<HomeShellPage> {
                 padding: EdgeInsets.symmetric(vertical: 24, horizontal: 16),
                 child: Column(
                   children: [
-                    Icon(Icons.add_box_rounded,
-                        color: Color(0xFF0B0B0C), size: 36),
+                    Icon(
+                      Icons.add_circle_outline_rounded,
+                      color: AppColors.textPrimary,
+                      size: 38,
+                    ),
                     SizedBox(height: 8),
                     Text(
                       'Terjemahkan Video Baru',
                       style: TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.bold,
-                        color: Color(0xFF0B0B0C),
+                        color: AppColors.textPrimary,
                       ),
                     ),
                     SizedBox(height: 3),
                     Text(
                       'Pilih video Jepang atau Inggris dari galeri HP',
-                      style: TextStyle(fontSize: 12, color: Color(0xFF261F0E)),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppColors.silver,
+                      ),
                     ),
                   ],
                 ),
@@ -1215,32 +1450,35 @@ class _HomeShellPageState extends State<HomeShellPage> {
             ),
           ),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 18),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
-            color: const Color(0xFF151517),
+            color: AppColors.surface,
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.white10),
+            border: Border.all(color: AppColors.border),
           ),
           child: Row(
             children: [
               Icon(
                 _modelReady ? Icons.verified : Icons.cloud_off,
                 color: _modelReady
-                    ? const Color(0xFFE2C275)
-                    : Colors.white54,
+                    ? AppColors.accentSoft
+                    : AppColors.textMuted,
                 size: 18,
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   _modelReady
-                      ? 'Alignment: Offline (Whisper Tiny siap)'
+                      ? 'Alignment: Offline (Whisper Tiny + RMS Gate siap)'
                       : (_isDownloadingModel
                           ? _modelStatusText
                           : 'Alignment: Linear (model offline belum diunduh)'),
-                  style: const TextStyle(fontSize: 12, color: Colors.white70),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -1250,7 +1488,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
                   onPressed: _downloadOfflineModel,
                   child: const Text(
                     'Unduh',
-                    style: TextStyle(color: Color(0xFFE2C275)),
+                    style: TextStyle(color: AppColors.accentSoft),
                   ),
                 ),
             ],
@@ -1260,7 +1498,8 @@ class _HomeShellPageState extends State<HomeShellPage> {
           const SizedBox(height: 6),
           LinearProgressIndicator(
             value: _modelDownloadProgress > 0 ? _modelDownloadProgress : null,
-            color: const Color(0xFFC9A44C),
+            color: AppColors.accentSoft,
+            backgroundColor: AppColors.border,
           ),
         ],
         const SizedBox(height: 20),
@@ -1269,11 +1508,18 @@ class _HomeShellPageState extends State<HomeShellPage> {
           children: [
             const Text(
               'Proyek Terbaru',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: AppColors.textPrimary,
+              ),
             ),
             Text(
               '${_library.length} video',
-              style: const TextStyle(fontSize: 12, color: Colors.white54),
+              style: const TextStyle(
+                fontSize: 12,
+                color: AppColors.textSecondary,
+              ),
             ),
           ],
         ),
@@ -1282,19 +1528,22 @@ class _HomeShellPageState extends State<HomeShellPage> {
           Container(
             padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 20),
             decoration: BoxDecoration(
-              color: const Color(0xFF151517),
+              color: AppColors.surface,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: Colors.white10),
+              border: Border.all(color: AppColors.border),
             ),
             child: const Column(
               children: [
                 Icon(Icons.video_library_outlined,
-                    size: 40, color: Colors.white24),
+                    size: 40, color: AppColors.textMuted),
                 SizedBox(height: 10),
                 Text(
                   'Belum ada riwayat proyek video.\nKetuk "Terjemahkan Video Baru" untuk memulai.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.white54, fontSize: 13),
+                  style: TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 13,
+                  ),
                 ),
               ],
             ),
@@ -1313,12 +1562,12 @@ class _HomeShellPageState extends State<HomeShellPage> {
       return Column(
         children: [
           Container(
-            color: const Color(0xFF151517),
+            color: AppColors.surface,
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
             child: Row(
               children: [
                 IconButton(
-                  icon: const Icon(Icons.arrow_back),
+                  icon: const Icon(Icons.arrow_back, color: AppColors.silver),
                   onPressed: () {
                     setState(() {
                       _selectedFolderId = null;
@@ -1326,7 +1575,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
                     });
                   },
                 ),
-                const Icon(Icons.folder, color: Color(0xFFE2C275), size: 20),
+                const Icon(Icons.folder, color: AppColors.accentSoft, size: 20),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -1334,12 +1583,16 @@ class _HomeShellPageState extends State<HomeShellPage> {
                     style: const TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.bold,
+                      color: AppColors.textPrimary,
                     ),
                   ),
                 ),
                 Text(
                   '${filtered.length} video',
-                  style: const TextStyle(fontSize: 12, color: Colors.white54),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
                 ),
                 const SizedBox(width: 10),
               ],
@@ -1351,7 +1604,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
                     child: Text(
                       'Belum ada video di dalam folder ini.\nTekan & tahan video di Beranda untuk memindahkannya ke sini.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: Colors.white38, fontSize: 13),
+                      style: TextStyle(color: AppColors.textMuted, fontSize: 13),
                     ),
                   )
                 : ListView(
@@ -1370,9 +1623,12 @@ class _HomeShellPageState extends State<HomeShellPage> {
           width: double.infinity,
           child: ElevatedButton.icon(
             style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFFC9A44C),
-              foregroundColor: const Color(0xFF0B0B0C),
+              backgroundColor: AppColors.accent,
+              foregroundColor: AppColors.textPrimary,
               padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
             ),
             icon: const Icon(Icons.create_new_folder),
             label: const Text(
@@ -1389,7 +1645,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
             child: Center(
               child: Text(
                 'Belum ada folder projek.',
-                style: TextStyle(color: Colors.white38),
+                style: TextStyle(color: AppColors.textMuted),
               ),
             ),
           )
@@ -1398,25 +1654,31 @@ class _HomeShellPageState extends State<HomeShellPage> {
             final count =
                 _library.where((v) => v.folderId == folder.id).length;
             return Card(
-              color: const Color(0xFF151517),
+              color: AppColors.surface,
               margin: const EdgeInsets.only(bottom: 10),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(14),
-                side: const BorderSide(color: Colors.white10),
+                side: const BorderSide(color: AppColors.border),
               ),
               child: ListTile(
                 leading: const Icon(
                   Icons.folder,
-                  color: Color(0xFFE2C275),
+                  color: AppColors.accentSoft,
                   size: 32,
                 ),
                 title: Text(
                   folder.name,
-                  style: const TextStyle(fontWeight: FontWeight.bold),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: AppColors.textPrimary,
+                  ),
                 ),
                 subtitle: Text(
                   '$count video',
-                  style: const TextStyle(fontSize: 12, color: Colors.white54),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
                 ),
                 onTap: () {
                   setState(() {
@@ -1424,7 +1686,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
                   });
                 },
                 trailing: PopupMenuButton<String>(
-                  icon: const Icon(Icons.more_vert, color: Colors.white70),
+                  icon: const Icon(Icons.more_vert, color: AppColors.silver),
                   onSelected: (val) async {
                     if (val == 'rename') {
                       await _showRenameFolderDialog(folder);
@@ -1448,11 +1710,11 @@ class _HomeShellPageState extends State<HomeShellPage> {
                       child: Row(
                         children: [
                           Icon(Icons.delete_outline,
-                              size: 18, color: Colors.redAccent),
+                              size: 18, color: AppColors.danger),
                           SizedBox(width: 8),
                           Text(
                             'Hapus folder',
-                            style: TextStyle(color: Colors.redAccent),
+                            style: TextStyle(color: AppColors.danger),
                           ),
                         ],
                       ),
@@ -1475,7 +1737,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
     return Scaffold(
       appBar: _isSelecting
           ? AppBar(
-              backgroundColor: const Color(0xFF262115),
+              backgroundColor: AppColors.surfaceElevated,
               leading: IconButton(
                 icon: const Icon(Icons.close),
                 onPressed: _clearSelection,
@@ -1509,7 +1771,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
                 ),
                 IconButton(
                   icon: const Icon(Icons.delete_outline,
-                      color: Colors.redAccent),
+                      color: AppColors.danger),
                   tooltip: 'Hapus',
                   onPressed: () =>
                       _confirmDeleteVideos(Set.from(_selectedPaths)),
@@ -1517,19 +1779,19 @@ class _HomeShellPageState extends State<HomeShellPage> {
               ],
             )
           : AppBar(
-              backgroundColor: const Color(0xFF151517),
+              backgroundColor: AppColors.surface,
               title: const Text(
                 'JP Video Translator by putra',
                 style: TextStyle(
                   fontSize: 17,
                   fontWeight: FontWeight.bold,
-                  color: Color(0xFFF3D88B),
+                  color: AppColors.textPrimary,
                 ),
                 overflow: TextOverflow.ellipsis,
               ),
               actions: [
                 IconButton(
-                  icon: const Icon(Icons.settings, color: Color(0xFFE2C275)),
+                  icon: const Icon(Icons.settings, color: AppColors.silver),
                   tooltip: 'Pengaturan',
                   onPressed: _openSettingsDialog,
                 ),
@@ -1537,8 +1799,8 @@ class _HomeShellPageState extends State<HomeShellPage> {
             ),
       body: _tabIndex == 0 ? _buildBerandaTab() : _buildFolderProjekTab(),
       bottomNavigationBar: NavigationBar(
-        backgroundColor: const Color(0xFF111113),
-        indicatorColor: const Color(0xFF3A311A),
+        backgroundColor: AppColors.surfaceDark,
+        indicatorColor: AppColors.accentDeep,
         selectedIndex: _tabIndex,
         onDestinationSelected: (idx) {
           setState(() {
@@ -1549,13 +1811,13 @@ class _HomeShellPageState extends State<HomeShellPage> {
         },
         destinations: const [
           NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home, color: Color(0xFFE2C275)),
+            icon: Icon(Icons.home_outlined, color: AppColors.textSecondary),
+            selectedIcon: Icon(Icons.home, color: AppColors.accentSoft),
             label: 'Beranda',
           ),
           NavigationDestination(
-            icon: Icon(Icons.folder_outlined),
-            selectedIcon: Icon(Icons.folder, color: Color(0xFFE2C275)),
+            icon: Icon(Icons.folder_outlined, color: AppColors.textSecondary),
+            selectedIcon: Icon(Icons.folder, color: AppColors.accentSoft),
             label: 'Folder Projek',
           ),
         ],
@@ -1565,7 +1827,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
 }
 
 // =====================================================================
-// KOMPONEN KARTU SUBTITLE TERISOLASI (HANYA KARTU AKTIF YANG DI-REBUILD)
+// KOMPONEN KARTU SUBTITLE TERISOLASI (DENGAN FADE SHADOW HALUS)
 // =====================================================================
 class _SubtitleCard extends StatelessWidget {
   final int index;
@@ -1622,7 +1884,8 @@ class _SubtitleCard extends StatelessWidget {
       builder: (context, activeSegIdx, _) {
         final isActive = index == activeSegIdx;
         return RepaintBoundary(
-          child: Container(
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
             width: double.infinity,
             margin: const EdgeInsets.only(bottom: 7),
             padding: const EdgeInsets.symmetric(
@@ -1630,15 +1893,11 @@ class _SubtitleCard extends StatelessWidget {
               vertical: 7,
             ),
             decoration: BoxDecoration(
-              color: isActive
-                  ? const Color(0xFF211C13)
-                  : const Color(0xFF151517),
+              color: isActive ? AppColors.surfaceElevated : AppColors.surface,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
-                color: isActive
-                    ? const Color(0xFFC9A44C)
-                    : Colors.white10,
-                width: isActive ? 1.4 : 1.0,
+                color: isActive ? AppColors.accent : AppColors.border,
+                width: isActive ? 1.3 : 1.0,
               ),
             ),
             child: InkWell(
@@ -1651,8 +1910,8 @@ class _SubtitleCard extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 9.5,
                       color: isActive
-                          ? const Color(0xFFF3D88B)
-                          : Colors.white38,
+                          ? AppColors.accentSoft
+                          : AppColors.textMuted,
                     ),
                   ),
                   const SizedBox(height: 3),
@@ -1669,6 +1928,7 @@ class _SubtitleCard extends StatelessWidget {
                           style: const TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.bold,
+                            color: AppColors.textPrimary,
                           ),
                         ),
                   const SizedBox(height: 5),
@@ -1676,7 +1936,7 @@ class _SubtitleCard extends StatelessWidget {
                     seg.translation,
                     style: const TextStyle(
                       fontSize: 12.5,
-                      color: Colors.white70,
+                      color: AppColors.silver,
                     ),
                   ),
                 ],
@@ -1703,16 +1963,25 @@ class _SubtitleCard extends StatelessWidget {
 
         return GestureDetector(
           onTap: () => onTapKotoba(k),
-          child: Container(
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 95),
             padding: const EdgeInsets.symmetric(
-              horizontal: 2.0,
-              vertical: 0.5,
+              horizontal: 2.5,
+              vertical: 0.8,
             ),
             decoration: BoxDecoration(
               color: isWordActive
-                  ? const Color(0xFFC9A44C).withOpacity(0.28)
+                  ? AppColors.highlightBg.withOpacity(0.32)
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(4),
+              boxShadow: isWordActive
+                  ? [
+                      BoxShadow(
+                        color: AppColors.accentSoft.withOpacity(0.22),
+                        blurRadius: 6,
+                      ),
+                    ]
+                  : null,
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1724,8 +1993,8 @@ class _SubtitleCard extends StatelessWidget {
                       fontSize: 8,
                       height: 0.92,
                       color: isWordActive
-                          ? const Color(0xFFF7E3A3)
-                          : const Color(0xFFE2C275).withOpacity(0.85),
+                          ? AppColors.textPrimary
+                          : AppColors.accentSoft.withOpacity(0.85),
                     ),
                   ),
                 Text(
@@ -1736,8 +2005,8 @@ class _SubtitleCard extends StatelessWidget {
                     fontWeight:
                         isWordActive ? FontWeight.w900 : FontWeight.bold,
                     color: isWordActive
-                        ? const Color(0xFFF7E3A3)
-                        : Colors.white,
+                        ? Colors.white
+                        : AppColors.textPrimary,
                   ),
                 ),
                 if (!isEn && showRomaji && !isPurePunct && k.romaji.isNotEmpty)
@@ -1747,7 +2016,7 @@ class _SubtitleCard extends StatelessWidget {
                       fontSize: 8,
                       height: 0.92,
                       fontStyle: FontStyle.italic,
-                      color: Colors.lightBlueAccent,
+                      color: AppColors.silver,
                     ),
                   ),
                 if (showKotobaMeaning &&
@@ -1760,8 +2029,8 @@ class _SubtitleCard extends StatelessWidget {
                       fontSize: 8.5,
                       height: 0.95,
                       color: isWordActive
-                          ? const Color(0xFFF3D88B)
-                          : const Color(0xFFD4BC82).withOpacity(0.9),
+                          ? AppColors.accentSoft
+                          : AppColors.textSecondary,
                     ),
                   ),
               ],
@@ -1774,13 +2043,14 @@ class _SubtitleCard extends StatelessWidget {
 }
 
 // =====================================================================
-// HALAMAN PEMUTAR & PENERJEMAH VIDEO (JP & EN + LAZY LISTVIEW)
+// HALAMAN PEMUTAR & PENERJEMAH VIDEO (RMS GATE + OFFSET + CACHE V3)
 // =====================================================================
 class PlayerPage extends StatefulWidget {
   final File initialVideoFile;
   final String initialVideoName;
   final String? initialFolderId;
   final String initialSourceLang;
+  final String? explicitCacheFileName;
 
   const PlayerPage({
     super.key,
@@ -1788,6 +2058,7 @@ class PlayerPage extends StatefulWidget {
     required this.initialVideoName,
     this.initialFolderId,
     this.initialSourceLang = 'ja',
+    this.explicitCacheFileName,
   });
 
   @override
@@ -1809,6 +2080,7 @@ class _PlayerPageState extends State<PlayerPage> {
   late File _selectedVideo;
   late String _videoName;
   late String _sourceLang; // 'ja' atau 'en'
+  String? _activeCacheFileName;
 
   final ValueNotifier<double> _positionNotifier = ValueNotifier<double>(0.0);
   final ValueNotifier<int> _activeSegNotifier = ValueNotifier<int>(-1);
@@ -1819,6 +2091,9 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _isDraggingSlider = false;
   double _sliderValue = 0.0;
   double _playbackSpeed = 1.0;
+
+  // Kalibrasi offset manual (-300ms s/d +300ms) untuk latency decoder / TWS
+  double _syncOffsetMs = 0.0;
 
   List<SubtitleSegment> _segments = [];
   bool _isComplete = false;
@@ -1846,7 +2121,9 @@ class _PlayerPageState extends State<PlayerPage> {
     _selectedVideo = widget.initialVideoFile;
     _videoName = widget.initialVideoName;
     _sourceLang = widget.initialSourceLang;
+    _activeCacheFileName = widget.explicitCacheFileName;
     _loadApiKeys();
+    _loadSyncOffset();
     _checkOfflineModel();
     _initVideo(_selectedVideo, _videoName);
   }
@@ -1862,6 +2139,22 @@ class _PlayerPageState extends State<PlayerPage> {
     _activeKotobaNotifier.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadSyncOffset() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getDouble('jp_vt_sync_offset_ms') ?? 0.0;
+    if (!mounted) return;
+    setState(() {
+      _syncOffsetMs = saved.clamp(-300.0, 300.0).toDouble();
+    });
+  }
+
+  Future<void> _saveSyncOffset(double ms) async {
+    final clamped = ms.clamp(-300.0, 300.0).toDouble();
+    setState(() => _syncOffsetMs = clamped);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble('jp_vt_sync_offset_ms', clamped);
   }
 
   void _syncWakelock() {
@@ -1946,12 +2239,17 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   String _cacheFileNameFor(String videoPath) {
+    if (_activeCacheFileName != null && _activeCacheFileName!.isNotEmpty) {
+      return _activeCacheFileName!;
+    }
     int hash = 0x811c9dc5;
     for (int i = 0; i < videoPath.length; i++) {
       hash ^= videoPath.codeUnitAt(i);
       hash = (hash * 0x01000193) & 0x7fffffff;
     }
-    return 'sub_v2_${hash.toRadixString(16)}.json';
+    final name = 'sub_v3_${hash.toRadixString(16)}.json';
+    _activeCacheFileName = name;
+    return name;
   }
 
   Future<File> _getCacheFile(String videoPath) async {
@@ -1977,15 +2275,19 @@ class _PlayerPageState extends State<PlayerPage> {
           .toList();
     } catch (_) {}
 
-    final existingIdx = lib.indexWhere((r) => r.videoPath == videoPath);
+    final cacheName = _cacheFileNameFor(videoPath);
+    final existingIdx = lib.indexWhere(
+      (r) => r.cacheFileName == cacheName || r.videoPath == videoPath,
+    );
     final String? keptFolderId = existingIdx >= 0
         ? lib[existingIdx].folderId
         : widget.initialFolderId;
+    final fp = await computeFileFingerprint(File(videoPath));
 
     final record = TranslatedVideoRecord(
       videoPath: videoPath,
       videoName: videoName,
-      cacheFileName: _cacheFileNameFor(videoPath),
+      cacheFileName: cacheName,
       folderId: keptFolderId,
       sourceLang: _sourceLang,
       segmentCount: segmentCount,
@@ -1994,6 +2296,7 @@ class _PlayerPageState extends State<PlayerPage> {
       isComplete: isComplete,
       hasOfflineAlignment: hasOfflineAlignment,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
+      fileFingerprint: fp,
     );
 
     if (existingIdx >= 0) {
@@ -2058,11 +2361,15 @@ class _PlayerPageState extends State<PlayerPage> {
       final lib = (jsonDecode(rawLibrary) as List<dynamic>)
           .map((e) => TranslatedVideoRecord.fromJson(e as Map<String, dynamic>))
           .toList();
-      final match = lib.where((r) => r.videoPath == file.path);
+      final cacheName = _cacheFileNameFor(file.path);
+      final match = lib.where(
+        (r) => r.cacheFileName == cacheName || r.videoPath == file.path,
+      );
       if (match.isNotEmpty) {
         recComplete = match.first.isComplete;
         recChunks = match.first.completedChunks;
         recLang = match.first.sourceLang;
+        _activeCacheFileName = match.first.cacheFileName;
       }
     } catch (_) {}
 
@@ -2097,21 +2404,24 @@ class _PlayerPageState extends State<PlayerPage> {
     if (controller == null || !controller.value.isInitialized) return;
     _syncWakelock();
 
-    final pos = controller.value.position.inMilliseconds / 1000.0;
+    final rawPos = controller.value.position.inMilliseconds / 1000.0;
     final dur = controller.value.duration.inMilliseconds / 1000.0;
 
     if (!_isDraggingSlider) {
-      final clamped = dur > 0 ? pos.clamp(0.0, dur).toDouble() : 0.0;
-      if ((clamped - _positionNotifier.value).abs() >= 0.08) {
+      final clamped = dur > 0 ? rawPos.clamp(0.0, dur).toDouble() : 0.0;
+      if ((clamped - _positionNotifier.value).abs() >= 0.05) {
         _positionNotifier.value = clamped;
         _sliderValue = clamped;
       }
     }
 
-    _currentPosition = pos;
+    _currentPosition = rawPos;
     if (dur != _videoDuration && dur > 0 && mounted) {
       setState(() => _videoDuration = dur);
     }
+
+    // Terapkan kompensasi offset manual (latency decoder / earbuds Bluetooth)
+    final double pos = rawPos + (_syncOffsetMs / 1000.0);
 
     int foundSeg = -1;
     int foundKotoba = -1;
@@ -2121,6 +2431,8 @@ class _PlayerPageState extends State<PlayerPage> {
         foundSeg = i;
         for (int j = 0; j < seg.kotoba.length; j++) {
           final k = seg.kotoba[j];
+          // Breath gate: jika pos berada di celah hening antar kata (>250ms),
+          // foundKotoba tetap -1 agar shadow highlight mati selama napas/jeda.
           if (pos >= k.start && pos <= k.end) {
             foundKotoba = j;
             break;
@@ -2155,7 +2467,8 @@ class _PlayerPageState extends State<PlayerPage> {
   void _seekRelative(double seconds) {
     final controller = _videoController;
     if (controller == null || !controller.value.isInitialized) return;
-    final target = (_currentPosition + seconds).clamp(0.0, _videoDuration).toDouble();
+    final target =
+        (_currentPosition + seconds).clamp(0.0, _videoDuration).toDouble();
     controller.seekTo(Duration(milliseconds: (target * 1000).round()));
     _positionNotifier.value = target;
   }
@@ -2197,6 +2510,71 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
 
+  void _showOffsetDialog() {
+    double tempOffset = _syncOffsetMs;
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Kalibrasi Offset Shadow'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Geser jika highlight terasa terlalu cepat atau terlambat (misalnya saat pakai earbuds Bluetooth).',
+                style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                '${tempOffset >= 0 ? "+" : ""}${tempOffset.round()} ms',
+                style: const TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                  color: AppColors.accentSoft,
+                ),
+              ),
+              Slider(
+                min: -300,
+                max: 300,
+                divisions: 24,
+                activeColor: AppColors.accentSoft,
+                inactiveColor: AppColors.border,
+                value: tempOffset,
+                onChanged: (v) => setDialogState(() => tempOffset = v),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: const [
+                  Text('-300 ms', style: TextStyle(fontSize: 10, color: AppColors.textMuted)),
+                  Text('0 ms', style: TextStyle(fontSize: 10, color: AppColors.textMuted)),
+                  Text('+300 ms', style: TextStyle(fontSize: 10, color: AppColors.textMuted)),
+                ],
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => setDialogState(() => tempOffset = 0.0),
+              child: const Text('Reset'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.accent,
+                foregroundColor: AppColors.textPrimary,
+              ),
+              onPressed: () async {
+                await _saveSyncOffset(tempOffset);
+                if (ctx.mounted) Navigator.pop(ctx);
+                _showSnack('Offset sinkronisasi: ${tempOffset.round()} ms');
+              },
+              child: const Text('Simpan'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<double> _getMediaDurationSeconds(String path) async {
     final session = await FFprobeKit.getMediaInformation(path);
     final info = session.getMediaInformation();
@@ -2222,13 +2600,78 @@ class _PlayerPageState extends State<PlayerPage> {
     });
   }
 
+  // Deteksi segmen suara aktif menggunakan RMS energy + histeresis anti-kedip
+  List<Map<String, double>> _detectSpeechRanges(
+    List<double> samples,
+    int sampleRate,
+  ) {
+    if (samples.isEmpty || sampleRate <= 0) return [];
+    final int winSize = (sampleRate * 0.025).round(); // 25ms per window
+    if (winSize <= 0) return [];
+
+    final List<double> rmsList = [];
+    double maxRms = 0.0;
+    for (int i = 0; i < samples.length; i += winSize) {
+      final int end = math.min(i + winSize, samples.length);
+      double sumSq = 0.0;
+      for (int j = i; j < end; j++) {
+        sumSq += samples[j] * samples[j];
+      }
+      final double rms = math.sqrt(sumSq / math.max(1, end - i));
+      rmsList.add(rms);
+      if (rms > maxRms) maxRms = rms;
+    }
+
+    if (maxRms <= 0.002) return [];
+    final double threshold = math.max(0.012, maxRms * 0.14);
+
+    final List<Map<String, double>> ranges = [];
+    bool inSpeech = false;
+    int speechStartIdx = 0;
+    int silenceCount = 0;
+    const int minSpeechWindows = 3; // >= 75ms
+    const int minSilenceWindows = 10; // >= 250ms jeda napas
+
+    for (int i = 0; i < rmsList.length; i++) {
+      final bool loud = rmsList[i] >= threshold;
+      if (loud) {
+        if (!inSpeech) {
+          inSpeech = true;
+          speechStartIdx = i;
+        }
+        silenceCount = 0;
+      } else if (inSpeech) {
+        silenceCount++;
+        if (silenceCount >= minSilenceWindows) {
+          final int speechEndIdx = i - silenceCount;
+          if (speechEndIdx - speechStartIdx >= minSpeechWindows) {
+            ranges.add({
+              'start': speechStartIdx * 0.025,
+              'end': (speechEndIdx + 1) * 0.025,
+            });
+          }
+          inSpeech = false;
+          silenceCount = 0;
+        }
+      }
+    }
+
+    if (inSpeech && rmsList.length - speechStartIdx >= minSpeechWindows) {
+      ranges.add({
+        'start': speechStartIdx * 0.025,
+        'end': rmsList.length * 0.025,
+      });
+    }
+    return ranges;
+  }
+
   Future<void> _runOfflineAlignmentIfReady(
     List<SubtitleSegment> segments,
     String fullAudioPath,
     Directory tempDir,
   ) async {
     if (!_modelReady || segments.isEmpty || _cancelRequested) return;
-    const msg = 'Menjalankan Offline Word Alignment (Sherpa-ONNX)...';
+    const msg = 'Menjalankan Offline Alignment + RMS Breath Gate...';
     if (mounted) {
       setState(() => _statusText = msg);
     }
@@ -2267,6 +2710,11 @@ class _PlayerPageState extends State<PlayerPage> {
         if (!ReturnCode.isSuccess(rc) || !await wavFile.exists()) continue;
 
         final waveData = sherpa_onnx.readWave(wavPath);
+        final speechRanges = _detectSpeechRanges(
+          waveData.samples,
+          waveData.sampleRate,
+        );
+
         final stream = recognizer.createStream();
         stream.acceptWaveform(
           samples: waveData.samples,
@@ -2278,25 +2726,86 @@ class _PlayerPageState extends State<PlayerPage> {
 
         final ts = result.timestamps;
         final int nKotoba = seg.kotoba.length;
-        if (ts.isNotEmpty && ts.length >= (nKotoba / 2).ceil()) {
+
+        // Jangan paksa timpa buta bila jumlah timestamp terlalu jauh dari jumlah kotoba
+        final bool tsReliable =
+            ts.isNotEmpty && ts.length >= (nKotoba * 0.6).ceil();
+
+        if (tsReliable) {
           for (int k = 0; k < nKotoba; k++) {
             final startIdx =
                 (k * ts.length / nKotoba).floor().clamp(0, ts.length - 1);
-            seg.kotoba[k].start = seg.start + ts[startIdx];
-            final double nextStart = (k + 1 < nKotoba)
+            double wStart = seg.start + ts[startIdx];
+            double wEnd = (k + 1 < nKotoba)
                 ? seg.start +
                     ts[(((k + 1) * ts.length / nKotoba).floor())
                         .clamp(0, ts.length - 1)]
                 : seg.end;
+            if (wEnd <= wStart + 0.04) wEnd = wStart + 0.08;
+            seg.kotoba[k].start = wStart.clamp(seg.start, seg.end).toDouble();
             seg.kotoba[k].end =
-                nextStart.clamp(seg.kotoba[k].start + 0.05, seg.end).toDouble();
+                wEnd.clamp(seg.kotoba[k].start + 0.04, seg.end).toDouble();
+          }
+        } else if (speechRanges.isNotEmpty) {
+          // Distribusikan bobot kata hanya di atas rentang suara aktif (melewati jeda napas)
+          double totalActiveDur = 0.0;
+          for (final r in speechRanges) {
+            totalActiveDur += (r['end']! - r['start']!);
+          }
+          if (totalActiveDur > 0.1) {
+            int totalWeight = 0;
+            for (final k in seg.kotoba) {
+              final w = k.reading.isNotEmpty ? k.reading.length : k.surface.length;
+              totalWeight += w > 0 ? w : 1;
+            }
+            int rangeIdx = 0;
+            double rangeCursor = speechRanges[0]['start']!;
+            for (int k = 0; k < nKotoba; k++) {
+              final item = seg.kotoba[k];
+              final w = item.reading.isNotEmpty
+                  ? item.reading.length
+                  : item.surface.length;
+              double need = totalActiveDur * ((w > 0 ? w : 1) / totalWeight);
+
+              while (rangeIdx < speechRanges.length - 1 &&
+                  rangeCursor >= speechRanges[rangeIdx]['end']!) {
+                rangeIdx++;
+                rangeCursor = speechRanges[rangeIdx]['start']!;
+              }
+              item.start = seg.start + rangeCursor;
+              double endCursor = rangeCursor + need;
+              while (rangeIdx < speechRanges.length - 1 &&
+                  endCursor > speechRanges[rangeIdx]['end']!) {
+                final used = speechRanges[rangeIdx]['end']! - rangeCursor;
+                need -= used;
+                rangeIdx++;
+                rangeCursor = speechRanges[rangeIdx]['start']!;
+                endCursor = rangeCursor + need;
+              }
+              final double clampedEnd =
+                  math.min(endCursor, speechRanges[rangeIdx]['end']!);
+              item.end = (seg.start + clampedEnd)
+                  .clamp(item.start + 0.04, seg.end)
+                  .toDouble();
+              rangeCursor = clampedEnd;
+            }
           }
         }
+
+        // Tandai celah hening antar kata (>250ms) untuk breath gate UI
+        for (int k = 0; k < nKotoba - 1; k++) {
+          final gap = seg.kotoba[k + 1].start - seg.kotoba[k].end;
+          seg.kotoba[k].hasPauseAfter = gap >= 0.25;
+        }
+        if (nKotoba > 0) {
+          seg.kotoba.last.hasPauseAfter = false;
+        }
+
         if (await wavFile.exists()) await wavFile.delete();
 
         if (i % 5 == 0) {
           final progressMsg =
-              'Offline Alignment kalimat ${i + 1} / ${segments.length}...';
+              'RMS Alignment kalimat ${i + 1} / ${segments.length}...';
           if (mounted) {
             setState(() => _statusText = progressMsg);
           }
@@ -2424,9 +2933,14 @@ class _PlayerPageState extends State<PlayerPage> {
         }
 
         for (final seg in chunkSegments) {
-          final bool isDuplicate = allSegments.any((existing) =>
-              (existing.start - seg.start).abs() < 1.2 &&
-              existing.japanese == seg.japanese);
+          final normSeg = normalizeTextForCompare(seg.japanese);
+          final bool isDuplicate = allSegments.any((existing) {
+            final normEx = normalizeTextForCompare(existing.japanese);
+            return (existing.start - seg.start).abs() < 2.2 &&
+                (normEx == normSeg ||
+                    (normEx.length > 4 && normSeg.contains(normEx)) ||
+                    (normSeg.length > 4 && normEx.contains(normSeg)));
+          });
           if (!isDuplicate && seg.japanese.trim().isNotEmpty) {
             allSegments.add(seg);
           }
@@ -2493,7 +3007,7 @@ class _PlayerPageState extends State<PlayerPage> {
       );
 
       final doneMsg = _modelReady
-          ? 'Selesai! ${allSegments.length} kalimat + Offline Alignment tersimpan.'
+          ? 'Selesai! ${allSegments.length} kalimat + RMS Breath Alignment tersimpan.'
           : 'Selesai! ${allSegments.length} kalimat tersimpan di riwayat.';
       if (mounted) {
         setState(() {
@@ -2674,7 +3188,7 @@ Aturan ketat:
 - "reading" dan "romaji" dikosongkan ("").
 - "kotoba" berisi SEMUA kata bahasa Inggris dalam kalimat secara berurutan dari awal sampai akhir.
 - "meaning" WAJIB sangat singkat (1-2 kata) dan HANYA arti yang paling sesuai dengan konteks kalimat tersebut.
-- "detail" WAJIB menjelaskan rincian kata tersebut secara lengkap dalam bahasa Indonesia: jika kata memiliki banyak arti (polisemi), tampilkan semua arti umumnya dalam poin-poin singkat dipisahkan dengan "\\n".
+- "detail" WAJIB menjelaskan rincian kata tersebut secara lengkap dalam bahasa Indonesia.
 ''';
     }
 
@@ -2707,12 +3221,12 @@ Kembalikan HANYA JSON array valid tanpa markdown/penjelasan tambahan dengan form
 Aturan ketat:
 - "start" dan "end" WAJIB angka detik relatif mulai dari 0.0 sampai maksimal ${chunkLen.toStringAsFixed(1)}.
 - DILARANG menghasilkan timestamp yang melebihi ${chunkLen.toStringAsFixed(1)} detik.
-- WAJIB PECAH MENJADI KALIMAT PENDEK: setiap 1 kalimat atau jeda napas menjadi 1 item JSON terpisah (durasi ideal 2-7 detik, maksimal 8 detik per item). DILARANG menggabungkan beberapa kalimat atau satu paragraf narator menjadi 1 item panjang.
-- "japanese" harus berupa kalimat lengkap sesuai ucapan asli.
-- "kotoba" WAJIB berisi 100% semua kata dan partikel dari "japanese" secara berurutan dari awal sampai akhir kalimat. DILARANG meringkas, DILARANG hanya memilih kata kunci, dan DILARANG melompati partikel (が, を, に, は, も, で, の, から) atau kata kerja/akhiran. Jika semua "surface" di "kotoba" digabungkan, hasilnya harus sama persis dengan teks "japanese".
+- WAJIB PECAH MENJADI KALIMAT PENDEK: setiap 1 kalimat atau jeda napas menjadi 1 item JSON terpisah (durasi ideal 2-7 detik, maksimal 8 detik per item).
+- "japanese" harus berupa kalimat lengkap PERSIS sesuai ucapan asli di audio (termasuk slang/kontraksi bila diucapkan).
+- "kotoba" WAJIB berisi 100% semua kata dan partikel dari "japanese" secara berurutan dari awal sampai akhir kalimat. Gabungan seluruh "surface" di "kotoba" HARUS identik dengan teks "japanese".
 - "reading" harus berupa Hiragana atau Katakana sesuai bacaan aslinya.
 - "meaning" WAJIB sangat singkat (1-3 kata) dan HANYA arti yang paling sesuai dengan konteks kalimat tersebut.
-- "detail" WAJIB menjelaskan rincian kotoba secara lengkap dalam bahasa Indonesia: sebutkan bentuk dasar/kamus jika merupakan kata kerja/sifat yang terkonjugasi, serta tampilkan semua arti lain yang umum dipakai dalam poin-poin singkat dipisahkan dengan "\\n".
+- "detail" WAJIB menjelaskan rincian kotoba secara lengkap dalam bahasa Indonesia.
 ''';
   }
 
@@ -2749,7 +3263,7 @@ Aturan ketat:
           }
         ],
         'generationConfig': {
-          'temperature': 0.2,
+          'temperature': 0.15,
           'response_mime_type': 'application/json',
         }
       });
@@ -2833,7 +3347,7 @@ Aturan ketat:
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF1A1814),
+      backgroundColor: AppColors.surfaceElevated,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
@@ -2851,15 +3365,20 @@ Aturan ketat:
                 if (!isEn && k.reading.isNotEmpty) ...[
                   Text(
                     k.reading,
-                    style:
-                        const TextStyle(fontSize: 15, color: Color(0xFFE2C275)),
+                    style: const TextStyle(
+                      fontSize: 15,
+                      color: AppColors.accentSoft,
+                    ),
                   ),
                   const SizedBox(height: 2),
                 ],
                 Text(
                   k.surface,
                   style: const TextStyle(
-                      fontSize: 28, fontWeight: FontWeight.bold),
+                    fontSize: 28,
+                    fontWeight: FontWeight.bold,
+                    color: AppColors.textPrimary,
+                  ),
                 ),
                 if (!isEn && k.romaji.isNotEmpty)
                   Text(
@@ -2867,13 +3386,13 @@ Aturan ketat:
                     style: const TextStyle(
                       fontSize: 15,
                       fontStyle: FontStyle.italic,
-                      color: Colors.lightBlueAccent,
+                      color: AppColors.silver,
                     ),
                   ),
-                const Divider(height: 20, color: Colors.white24),
+                const Divider(height: 20, color: AppColors.border),
                 const Text(
                   'Arti di kalimat ini:',
-                  style: TextStyle(fontSize: 12, color: Colors.white54),
+                  style: TextStyle(fontSize: 12, color: AppColors.textMuted),
                 ),
                 const SizedBox(height: 4),
                 Text(
@@ -2881,30 +3400,30 @@ Aturan ketat:
                   style: const TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.bold,
-                    color: Color(0xFFF3D88B),
+                    color: AppColors.accentSoft,
                   ),
                 ),
                 if (k.detail.trim().isNotEmpty) ...[
                   const SizedBox(height: 16),
                   const Text(
                     'Detail & Arti Lainnya:',
-                    style: TextStyle(fontSize: 12, color: Colors.white54),
+                    style: TextStyle(fontSize: 12, color: AppColors.textMuted),
                   ),
                   const SizedBox(height: 6),
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF12110E),
+                      color: AppColors.surfaceDark,
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: Colors.white10),
+                      border: Border.all(color: AppColors.border),
                     ),
                     child: Text(
                       k.detail.trim(),
                       style: const TextStyle(
                         fontSize: 14,
                         height: 1.5,
-                        color: Colors.white,
+                        color: AppColors.textPrimary,
                       ),
                     ),
                   ),
@@ -2920,7 +3439,12 @@ Aturan ketat:
 
   void _showSnack(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: AppColors.surfaceElevated,
+        content: Text(msg, style: const TextStyle(color: AppColors.textPrimary)),
+      ),
+    );
   }
 
   @override
@@ -2932,17 +3456,27 @@ Aturan ketat:
 
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: const Color(0xFF151517),
+        backgroundColor: AppColors.surface,
         title: Text(
           _videoName,
-          style: const TextStyle(fontSize: 15, color: Color(0xFFF3D88B)),
+          style: const TextStyle(fontSize: 15, color: AppColors.textPrimary),
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
           IconButton(
             icon: Icon(
+              Icons.tune,
+              color: _syncOffsetMs != 0
+                  ? AppColors.accentSoft
+                  : AppColors.silver,
+            ),
+            tooltip: 'Offset Shadow (${_syncOffsetMs.round()} ms)',
+            onPressed: _showOffsetDialog,
+          ),
+          IconButton(
+            icon: Icon(
               _autoScroll ? Icons.sync : Icons.sync_disabled,
-              color: _autoScroll ? const Color(0xFFE2C275) : Colors.white54,
+              color: _autoScroll ? AppColors.accentSoft : AppColors.textMuted,
             ),
             tooltip: 'Auto-Scroll',
             onPressed: () => setState(() => _autoScroll = !_autoScroll),
@@ -2955,11 +3489,13 @@ Aturan ketat:
               builder: (context, activeIdx, _) {
                 if (activeIdx < 0) return const SizedBox.shrink();
                 return FloatingActionButton.small(
-                  backgroundColor: const Color(0xFFC9A44C),
+                  backgroundColor: AppColors.accent,
                   onPressed: () => _scrollToSegment(activeIdx),
                   tooltip: 'Ke Posisi Video',
-                  child:
-                      const Icon(Icons.my_location, color: Color(0xFF0B0B0C)),
+                  child: const Icon(
+                    Icons.my_location,
+                    color: AppColors.textPrimary,
+                  ),
                 );
               },
             )
@@ -2979,13 +3515,15 @@ Aturan ketat:
                       ),
                     )
                   : const Center(
-                      child: CircularProgressIndicator(color: Color(0xFFC9A44C)),
+                      child: CircularProgressIndicator(
+                        color: AppColors.accentSoft,
+                      ),
                     ),
             ),
           ),
           if (hasVideo)
             Container(
-              color: const Color(0xFF111113),
+              color: AppColors.surfaceDark,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -3002,7 +3540,9 @@ Aturan ketat:
                           Text(
                             fmtDuration(posVal),
                             style: const TextStyle(
-                                fontSize: 11, color: Colors.white70),
+                              fontSize: 11,
+                              color: AppColors.silver,
+                            ),
                           ),
                           Expanded(
                             child: SliderTheme(
@@ -3016,8 +3556,8 @@ Aturan ketat:
                                 ),
                               ),
                               child: Slider(
-                                activeColor: const Color(0xFFC9A44C),
-                                inactiveColor: Colors.white24,
+                                activeColor: AppColors.accentSoft,
+                                inactiveColor: AppColors.border,
                                 min: 0.0,
                                 max: maxDur,
                                 value: posVal.clamp(0.0, maxDur).toDouble(),
@@ -3041,7 +3581,9 @@ Aturan ketat:
                           Text(
                             '-${fmtDuration(remaining)}',
                             style: const TextStyle(
-                                fontSize: 11, color: Colors.white70),
+                              fontSize: 11,
+                              color: AppColors.silver,
+                            ),
                           ),
                         ],
                       );
@@ -3053,7 +3595,7 @@ Aturan ketat:
                       TextButton(
                         onPressed: _cycleSpeed,
                         style: TextButton.styleFrom(
-                          backgroundColor: Colors.white10,
+                          backgroundColor: AppColors.accentDeep,
                           minimumSize: const Size(52, 30),
                           padding: const EdgeInsets.symmetric(horizontal: 8),
                         ),
@@ -3062,19 +3604,20 @@ Aturan ketat:
                           style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
-                            color: Color(0xFFF3D88B),
+                            color: AppColors.accentSoft,
                           ),
                         ),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.replay_10, size: 26),
+                        icon: const Icon(Icons.replay_10,
+                            size: 26, color: AppColors.silver),
                         tooltip: 'Mundur 10 detik',
                         onPressed: () => _seekRelative(-10),
                       ),
                       IconButton.filled(
                         style: IconButton.styleFrom(
-                          backgroundColor: const Color(0xFFC9A44C),
-                          foregroundColor: const Color(0xFF0B0B0C),
+                          backgroundColor: AppColors.accent,
+                          foregroundColor: AppColors.textPrimary,
                         ),
                         iconSize: 28,
                         icon: Icon(
@@ -3092,7 +3635,8 @@ Aturan ketat:
                         },
                       ),
                       IconButton(
-                        icon: const Icon(Icons.forward_10, size: 26),
+                        icon: const Icon(Icons.forward_10,
+                            size: 26, color: AppColors.silver),
                         tooltip: 'Maju 10 detik',
                         onPressed: () => _seekRelative(10),
                       ),
@@ -3114,9 +3658,9 @@ Aturan ketat:
                         Container(
                           margin: const EdgeInsets.only(right: 6),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF1F1F22),
+                            color: AppColors.surface,
                             borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: Colors.white12),
+                            border: Border.all(color: AppColors.border),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
@@ -3131,7 +3675,7 @@ Aturan ketat:
                                       horizontal: 8, vertical: 5),
                                   decoration: BoxDecoration(
                                     color: !isEn
-                                        ? const Color(0xFFC9A44C)
+                                        ? AppColors.accent
                                         : Colors.transparent,
                                     borderRadius: BorderRadius.circular(7),
                                   ),
@@ -3141,8 +3685,8 @@ Aturan ketat:
                                       fontSize: 11,
                                       fontWeight: FontWeight.bold,
                                       color: !isEn
-                                          ? const Color(0xFF0B0B0C)
-                                          : Colors.white60,
+                                          ? AppColors.textPrimary
+                                          : AppColors.textMuted,
                                     ),
                                   ),
                                 ),
@@ -3157,7 +3701,7 @@ Aturan ketat:
                                       horizontal: 8, vertical: 5),
                                   decoration: BoxDecoration(
                                     color: isEn
-                                        ? const Color(0xFFC9A44C)
+                                        ? AppColors.accent
                                         : Colors.transparent,
                                     borderRadius: BorderRadius.circular(7),
                                   ),
@@ -3167,8 +3711,8 @@ Aturan ketat:
                                       fontSize: 11,
                                       fontWeight: FontWeight.bold,
                                       color: isEn
-                                          ? const Color(0xFF0B0B0C)
-                                          : Colors.white60,
+                                          ? AppColors.textPrimary
+                                          : AppColors.textMuted,
                                     ),
                                   ),
                                 ),
@@ -3181,8 +3725,8 @@ Aturan ketat:
                             visualDensity: VisualDensity.compact,
                             label: const Text('Furigana',
                                 style: TextStyle(fontSize: 11)),
-                            selectedColor: const Color(0xFF3A311A),
-                            checkmarkColor: const Color(0xFFF3D88B),
+                            selectedColor: AppColors.accentDeep,
+                            checkmarkColor: AppColors.accentSoft,
                             selected: _showReading,
                             onSelected: (v) => setState(() => _showReading = v),
                           ),
@@ -3191,8 +3735,8 @@ Aturan ketat:
                             visualDensity: VisualDensity.compact,
                             label: const Text('Romaji',
                                 style: TextStyle(fontSize: 11)),
-                            selectedColor: const Color(0xFF3A311A),
-                            checkmarkColor: const Color(0xFFF3D88B),
+                            selectedColor: AppColors.accentDeep,
+                            checkmarkColor: AppColors.accentSoft,
                             selected: _showRomaji,
                             onSelected: (v) => setState(() => _showRomaji = v),
                           ),
@@ -3202,8 +3746,8 @@ Aturan ketat:
                           visualDensity: VisualDensity.compact,
                           label: const Text('Arti Kata',
                               style: TextStyle(fontSize: 11)),
-                          selectedColor: const Color(0xFF3A311A),
-                          checkmarkColor: const Color(0xFFF3D88B),
+                          selectedColor: AppColors.accentDeep,
+                          checkmarkColor: AppColors.accentSoft,
                           selected: _showKotobaMeaning,
                           onSelected: (v) =>
                               setState(() => _showKotobaMeaning = v),
@@ -3217,7 +3761,7 @@ Aturan ketat:
                     ? ElevatedButton.icon(
                         onPressed: _stopProcessing,
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.red.shade800,
+                          backgroundColor: AppColors.danger,
                           foregroundColor: Colors.white,
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                         ),
@@ -3234,11 +3778,9 @@ Aturan ketat:
                         onPressed: () => _processVideo(resume: canResume),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: canResume
-                              ? Colors.orange.shade800
-                              : const Color(0xFFC9A44C),
-                          foregroundColor: canResume
-                              ? Colors.white
-                              : const Color(0xFF0B0B0C),
+                              ? const Color(0xFF2D5E9E)
+                              : AppColors.accent,
+                          foregroundColor: AppColors.textPrimary,
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                         ),
                         icon: Icon(
@@ -3265,7 +3807,10 @@ Aturan ketat:
               children: [
                 Text(
                   _statusText,
-                  style: const TextStyle(fontSize: 11, color: Colors.white70),
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppColors.textSecondary,
+                  ),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -3273,7 +3818,8 @@ Aturan ketat:
                   const SizedBox(height: 4),
                   LinearProgressIndicator(
                     value: _progress,
-                    color: const Color(0xFFC9A44C),
+                    color: AppColors.accentSoft,
+                    backgroundColor: AppColors.border,
                   ),
                 ],
               ],
@@ -3287,8 +3833,10 @@ Aturan ketat:
                           ? 'Mode Inggris → Indonesia aktif.\nTekan "Terjemahkan" untuk mulai.'
                           : 'Mode Jepang → Indonesia aktif.\nTekan "Terjemahkan" untuk mulai.',
                       textAlign: TextAlign.center,
-                      style:
-                          const TextStyle(color: Colors.white38, fontSize: 13),
+                      style: const TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 13,
+                      ),
                     ),
                   )
                 : ListView.builder(
