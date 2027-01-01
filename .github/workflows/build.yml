@@ -1,130 +1,177 @@
 name: Build Flutter APK
-
-on:
-  push:
-    branches: [ main ]
-  workflow_dispatch:
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.24.3'
-          channel: 'stable'
-          cache: true
-
-      - name: Create Android project files if missing
-        run: |
-          if [ ! -d "android" ]; then
-            flutter create --org com.putra.jpvideotranslator --platforms android .
-          fi
-
-      - name: Configure Android permissions & SDK
-        run: |
-          python3 - << 'EOF'
-          import os, re
-
-          manifest_path = "android/app/src/main/AndroidManifest.xml"
-          if os.path.exists(manifest_path):
-              with open(manifest_path, "r", encoding="utf-8") as f:
-                  content = f.read()
-
-              permissions = [
-                  '<uses-permission android:name="android.permission.INTERNET"/>',
-                  '<uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>',
-                  '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>',
-                  '<uses-permission android:name="android.permission.WAKE_LOCK"/>',
-                  '<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>',
-                  '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>',
-                  '<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>',
-              ]
-
-              insert_perms = []
-              for p in permissions:
-                  name = re.search(r'android:name="([^"]+)"', p).group(1)
-                  if name not in content:
-                      insert_perms.append(f"    {p}")
-
-              if insert_perms:
-                  content = content.replace(
-                      "<application",
-                      "\n".join(insert_perms) + "\n\n    <application",
-                      1,
-                  )
-
-              service_name = "com.pravera.flutter_foreground_task.service.ForegroundService"
-              if service_name not in content:
-                  service_tag = (
-                      '        <service '
-                      'android:name="com.pravera.flutter_foreground_task.service.ForegroundService" '
-                      'android:foregroundServiceType="dataSync" '
-                      'android:exported="false"/>\n'
-                  )
-                  content = content.replace("</application>", service_tag + "    </application>", 1)
-
-              with open(manifest_path, "w", encoding="utf-8") as f:
-                  f.write(content)
-
-          gradle_groovy = "android/app/build.gradle"
-          if os.path.exists(gradle_groovy):
-              with open(gradle_groovy, "r", encoding="utf-8") as f:
-                  g = f.read()
-              g = g.replace("minSdk = flutter.minSdkVersion", "minSdk = 24")
-              g = g.replace("minSdkVersion flutter.minSdkVersion", "minSdkVersion 24")
-              g = g.replace("targetSdk = flutter.targetSdkVersion", "targetSdk = 35")
-              g = g.replace("targetSdkVersion flutter.targetSdkVersion", "targetSdkVersion 35")
-              g = g.replace("compileSdk = flutter.compileSdkVersion", "compileSdk = 35")
-              g = g.replace("compileSdkVersion flutter.compileSdkVersion", "compileSdkVersion 35")
-              if "pickFirsts" not in g:
-                  g = g.replace(
-                      "android {",
-                      "android {\n    packaging {\n        jniLibs {\n            pickFirsts += ['**/*.so']\n        }\n    }",
-                      1,
-                  )
-              with open(gradle_groovy, "w", encoding="utf-8") as f:
-                  f.write(g)
-
-          gradle_kts = "android/app/build.gradle.kts"
-          if os.path.exists(gradle_kts):
-              with open(gradle_kts, "r", encoding="utf-8") as f:
-                  gk = f.read()
-              gk = gk.replace("minSdk = flutter.minSdkVersion", "minSdk = 24")
-              gk = gk.replace("targetSdk = flutter.targetSdkVersion", "targetSdk = 35")
-              gk = gk.replace("compileSdk = flutter.compileSdkVersion", "compileSdk = 35")
-              if "pickFirsts" not in gk:
-                  gk = gk.replace(
-                      "android {",
-                      'android {\n    packaging {\n        jniLibs {\n            pickFirsts += listOf("**/*.so")\n        }\n    }',
-                      1,
-                  )
-              with open(gradle_kts, "w", encoding="utf-8") as f:
-                  f.write(gk)
-          EOF
-
-      - name: Get packages
-        run: flutter pub get
-
-      - name: Generate App Icon
-        run: dart run flutter_launcher_icons
-
-      - name: Build APK Release
-        run: flutter build apk --release --split-per-abi
-
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: jp-video-translator-apk
-          path: build/app/outputs/flutter-apk/*.apk
+​on:
+push:
+branches: [ main ]
+workflow_dispatch:
+​jobs:
+build:
+runs-on: ubuntu-latest
+​steps:
+- name: Checkout repository
+uses: actions/checkout@v4
+​- name: Set up Java 17
+uses: actions/setup-java@v4
+with:
+distribution: 'temurin'
+java-version: '17'
+​- name: Set up Flutter
+uses: subosito/flutter-action@v2
+with:
+flutter-version: '3.24.3'
+channel: 'stable'
+cache: true
+​- name: Create Android project files if missing
+run: |
+if [ ! -d "android" ]; then
+flutter create --org com.putra.jpvideotranslator --platforms android .
+fi
+​- name: Configure Android permissions, Foreground Service & Gradle (Android 16 Safe)
+run: |
+python3 - << 'EOF'
+import os, re
+​# 1. AndroidManifest.xml
+manifest_path = "android/app/src/main/AndroidManifest.xml"
+if os.path.exists(manifest_path):
+with open(manifest_path, "r", encoding="utf-8") as f:
+content = f.read()
+​# Tambahkan namespace tools jika belum ada (untuk tools:replace manifest merger)
+if 'xmlns:tools=' not in content:
+content = content.replace(
+'<manifest ',
+'<manifest xmlns:tools="http://schemas.android.com/tools" ',
+1,
+)
+​permissions = [
+'<uses-permission android:name="android.permission.INTERNET"/>',
+'<uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>',
+'<uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>',
+'<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>',
+'<uses-permission android:name="android.permission.WAKE_LOCK"/>',
+'<uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>',
+'<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>',
+'<uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>',
+'<uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>',
+]
+​insert_perms = []
+for p in permissions:
+name = re.search(r'android:name="([^"]+)"', p).group(1)
+if f'android:name="{name}"' not in content:
+insert_perms.append(f"    {p}")
+​if insert_perms:
+content = content.replace(
+"<application",
+"\n".join(insert_perms) + "\n\n    <application",
+1,
+)
+​# Deklarasi ForegroundService v8 aman dari konflik manifest merger
+service_name = "com.pravera.flutter_foreground_task.service.ForegroundService"
+if service_name not in content:
+service_tag = (
+'        <service\n'
+'            android:name="com.pravera.flutter_foreground_task.service.ForegroundService"\n'
+'            android:foregroundServiceType="dataSync"\n'
+'            android:stopWithTask="false"\n'
+'            android:exported="false"\n'
+'            tools:replace="android:foregroundServiceType,android:stopWithTask,android:exported"/>\n'
+)
+content = content.replace("</application>", service_tag + "    </application>", 1)
+​with open(manifest_path, "w", encoding="utf-8") as f:
+f.write(content)
+​# 2. android/app/build.gradle (Groovy)
+gradle_groovy = "android/app/build.gradle"
+if os.path.exists(gradle_groovy):
+with open(gradle_groovy, "r", encoding="utf-8") as f:
+g = f.read()
+​g = re.sub(r'minSdk\s*=\sflutter.minSdkVersion', 'minSdk = 24', g)
+g = re.sub(r'minSdkVersion\s+flutter.minSdkVersion', 'minSdkVersion 24', g)
+g = re.sub(r'targetSdk\s=\sflutter.targetSdkVersion', 'targetSdk = 35', g)
+g = re.sub(r'targetSdkVersion\s+flutter.targetSdkVersion', 'targetSdkVersion 35', g)
+g = re.sub(r'compileSdk\s=\s*flutter.compileSdkVersion', 'compileSdk = 35', g)
+g = re.sub(r'compileSdkVersion\s+flutter.compileSdkVersion', 'compileSdkVersion 35', g)
+​# Pastikan jniLibs packaging untuk native libs (.so) & hindari duplikasi
+if "packaging" not in g or "pickFirsts" not in g:
+g = g.replace(
+"android {",
+"android {\n    packaging {\n        jniLibs {\n            pickFirsts += ['/*.so']\n            useLegacyPackaging = true\n        }\n    }",
+1,
+)
+​# Core Library Desugaring untuk flutter_local_notifications di Android SDK 35
+if "coreLibraryDesugaringEnabled" not in g:
+if "compileOptions {" in g:
+g = g.replace(
+"compileOptions {",
+"compileOptions {\n        coreLibraryDesugaringEnabled true",
+1,
+)
+else:
+g = g.replace(
+"android {",
+"android {\n    compileOptions {\n        coreLibraryDesugaringEnabled true\n        sourceCompatibility JavaVersion.VERSION_17\n        targetCompatibility JavaVersion.VERSION_17\n    }",
+1,
+)
+​if "desugar_jdk_libs" not in g:
+if "dependencies {" in g:
+g = g.replace(
+"dependencies {",
+"dependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.4'",
+1,
+)
+else:
+g += "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.4'\n}\n"
+​with open(gradle_groovy, "w", encoding="utf-8") as f:
+f.write(g)
+​# 3. android/app/build.gradle.kts (Kotlin DSL)
+gradle_kts = "android/app/build.gradle.kts"
+if os.path.exists(gradle_kts):
+with open(gradle_kts, "r", encoding="utf-8") as f:
+gk = f.read()
+​gk = re.sub(r'minSdk\s*=\sflutter.minSdkVersion', 'minSdk = 24', gk)
+gk = re.sub(r'targetSdk\s=\sflutter.targetSdkVersion', 'targetSdk = 35', gk)
+gk = re.sub(r'compileSdk\s=\s*flutter.compileSdkVersion', 'compileSdk = 35', gk)
+​if "packaging" not in gk or "pickFirsts" not in gk:
+gk = gk.replace(
+"android {",
+'android {\n    packaging {\n        jniLibs {\n            pickFirsts += listOf("/*.so")\n            useLegacyPackaging = true\n        }\n    }',
+1,
+)
+​if "isCoreLibraryDesugaringEnabled" not in gk:
+if "compileOptions {" in gk:
+gk = gk.replace(
+"compileOptions {",
+"compileOptions {\n        isCoreLibraryDesugaringEnabled = true",
+1,
+)
+else:
+gk = gk.replace(
+"android {",
+"android {\n    compileOptions {\n        isCoreLibraryDesugaringEnabled = true\n        sourceCompatibility = JavaVersion.VERSION_17\n        targetCompatibility = JavaVersion.VERSION_17\n    }",
+1,
+)
+​if "desugar_jdk_libs" not in gk:
+if "dependencies {" in gk:
+gk = gk.replace(
+"dependencies {",
+'dependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")',
+1,
+)
+else:
+gk += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")\n}\n'
+​with open(gradle_kts, "w", encoding="utf-8") as f:
+f.write(gk)
+EOF
+​- name: Get packages
+run: flutter pub get
+​- name: Generate App Icon (if asset exists)
+run: |
+if [ -f "assets/app_icon.png" ]; then
+dart run flutter_launcher_icons
+else
+echo "assets/app_icon.png tidak ditemukan, melewati generate icon."
+fi
+​- name: Build APK Release
+run: flutter build apk --release --split-per-abi
+​- name: Upload APK Artifact
+uses: actions/upload-artifact@v4
+with:
+name: jp-video-translator-apk
+path: build/app/outputs/flutter-apk/*.apk
