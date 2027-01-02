@@ -130,7 +130,9 @@ class JpVideoTranslatorApp extends StatelessWidget {
           foregroundColor: AppColors.textPrimary,
           elevation: 0,
         ),
-        dialogBackgroundColor: AppColors.surfaceElevated,
+        dialogTheme: const DialogThemeData(
+          backgroundColor: AppColors.surfaceElevated,
+        ),
         dividerColor: AppColors.border,
       ),
       home: const HomeShellPage(),
@@ -300,8 +302,8 @@ class KotobaItem {
 }
 
 class SubtitleSegment {
-  final double start;
-  final double end;
+  double start;
+  double end;
   final String japanese;
   final String reading;
   final String romaji;
@@ -365,7 +367,7 @@ class SubtitleSegment {
     double cursor = seg.start;
     for (int i = 0; i < seg.kotoba.length; i++) {
       final k = seg.kotoba[i];
-      final w = (k.reading.isNotEmpty ? k.reading.length : k.surface.length);
+      final w = k.reading.isNotEmpty ? k.reading.length : k.surface.length;
       final weight = w > 0 ? w : 1;
       final dur = totalDur * (weight / totalWeight);
       k.start = cursor;
@@ -384,6 +386,52 @@ class SubtitleSegment {
         'translation': translation,
         'kotoba': kotoba.map((e) => e.toJson()).toList(),
       };
+}
+
+/// Merapikan urutan segmen, memotong overlap antar-segmen,
+/// dan memastikan seluruh timing kotoba berada ketat di dalam [seg.start, seg.end].
+void normalizeAndClampSegments(List<SubtitleSegment> segments) {
+  if (segments.isEmpty) return;
+  segments.sort((a, b) => a.start.compareTo(b.start));
+
+  for (int i = 0; i < segments.length; i++) {
+    final seg = segments[i];
+    if (!seg.start.isFinite || seg.start < 0) seg.start = 0.0;
+    if (!seg.end.isFinite || seg.end <= seg.start + 0.05) {
+      seg.end = seg.start + 0.3;
+    }
+
+    if (i < segments.length - 1) {
+      final next = segments[i + 1];
+      if (seg.end > next.start) {
+        final double clampedEnd = next.start - 0.01;
+        if (clampedEnd > seg.start + 0.05) {
+          seg.end = clampedEnd;
+        }
+      }
+    }
+
+    if (seg.kotoba.isNotEmpty) {
+      double prevStart = seg.start;
+      for (int k = 0; k < seg.kotoba.length; k++) {
+        final item = seg.kotoba[k];
+        if (!item.start.isFinite) item.start = prevStart;
+        if (!item.end.isFinite) item.end = item.start + 0.05;
+
+        item.start = item.start.clamp(seg.start, seg.end).toDouble();
+        if (item.start < prevStart) {
+          item.start = prevStart;
+        }
+        item.end = item.end.clamp(item.start, seg.end).toDouble();
+        if (item.end <= item.start + 0.02 && seg.end > item.start + 0.02) {
+          item.end = math.min(seg.end, item.start + 0.04);
+        }
+        prevStart = item.start;
+      }
+      seg.kotoba.last.end =
+          seg.kotoba.last.end.clamp(seg.kotoba.last.start, seg.end).toDouble();
+    }
+  }
 }
 
 Future<String> computeFileFingerprint(File file) async {
@@ -1234,8 +1282,8 @@ class _HomeShellPageState extends State<HomeShellPage> {
                   borderRadius: BorderRadius.circular(29),
                   border: Border.all(
                     color: fileExists
-                        ? AppColors.accent.withOpacity(0.45)
-                        : AppColors.danger.withOpacity(0.5),
+                        ? AppColors.accent.withValues(alpha: 0.45)
+                        : AppColors.danger.withValues(alpha: 0.5),
                   ),
                 ),
                 child: Center(
@@ -1303,7 +1351,7 @@ class _HomeShellPageState extends State<HomeShellPage> {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 5, vertical: 1.5),
                             decoration: BoxDecoration(
-                              color: AppColors.danger.withOpacity(0.2),
+                              color: AppColors.danger.withValues(alpha: 0.2),
                               borderRadius: BorderRadius.circular(4),
                             ),
                             child: const Text(
@@ -1414,12 +1462,12 @@ class _HomeShellPageState extends State<HomeShellPage> {
             ),
             borderRadius: BorderRadius.circular(18),
             border: Border.all(
-              color: AppColors.accentSoft.withOpacity(0.35),
+              color: AppColors.accentSoft.withValues(alpha: 0.35),
               width: 1.1,
             ),
             boxShadow: [
               BoxShadow(
-                color: AppColors.accent.withOpacity(0.18),
+                color: AppColors.accent.withValues(alpha: 0.18),
                 blurRadius: 14,
                 offset: const Offset(0, 6),
               ),
@@ -2017,7 +2065,7 @@ class _SubtitleCard extends StatelessWidget {
                         height: 1.05,
                         color: isWordActive
                             ? AppColors.accentSoft
-                            : AppColors.accentSoft.withOpacity(0.85),
+                            : AppColors.accentSoft.withValues(alpha: 0.85),
                       ),
                     ),
                   Text(
@@ -2074,7 +2122,8 @@ class _SubtitleCard extends StatelessWidget {
             decoration: BoxDecoration(
               color: AppColors.accentDeep,
               borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: AppColors.accent.withOpacity(0.45)),
+              border: Border.all(
+                  color: AppColors.accent.withValues(alpha: 0.45)),
             ),
             child: Text(
               '... (+${seg.kotoba.length - visibleWhenCollapsed} token / SFX)',
@@ -2137,7 +2186,6 @@ class _PlayerPageState extends State<PlayerPage> {
   double _currentPosition = 0.0;
   double _videoDuration = 0.0;
   bool _isDraggingSlider = false;
-  double _sliderValue = 0.0;
   double _playbackSpeed = 1.0;
 
   double _syncOffsetMs = 0.0;
@@ -2290,11 +2338,12 @@ class _PlayerPageState extends State<PlayerPage> {
       return _activeCacheFileName!;
     }
     int hash = 0x811c9dc5;
-    for (int i = 0; i < videoPath.length; i++) {
-      hash ^= videoPath.codeUnitAt(i);
+    final key = '$videoPath::$_sourceLang';
+    for (int i = 0; i < key.length; i++) {
+      hash ^= key.codeUnitAt(i);
       hash = (hash * 0x01000193) & 0x7fffffff;
     }
-    final name = 'sub_v5_${hash.toRadixString(16)}.json';
+    final name = 'sub_v5_${_sourceLang}_${hash.toRadixString(16)}.json';
     _activeCacheFileName = name;
     return name;
   }
@@ -2367,6 +2416,7 @@ class _PlayerPageState extends State<PlayerPage> {
     required bool hasOfflineAlignment,
   }) async {
     try {
+      normalizeAndClampSegments(segments);
       final cacheFile = await _getCacheFile(videoPath);
       await cacheFile.writeAsString(
         jsonEncode(segments.map((e) => e.toJson()).toList()),
@@ -2384,18 +2434,33 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Future<void> _initVideo(File file, String displayName) async {
+    // Reset keras seluruh state pemutaran & highlight sebelum video baru selesai dimuat
+    _activeSegNotifier.value = -1;
+    _activeKotobaNotifier.value = -1;
+    _positionNotifier.value = 0.0;
+    _currentPosition = 0.0;
+    _isDraggingSlider = false;
+    _itemKeys.clear();
+    if (_scrollController.hasClients) {
+      _scrollController.jumpTo(0.0);
+    }
+
     final controller = VideoPlayerController.file(file);
     await controller.initialize();
     await controller.setPlaybackSpeed(_playbackSpeed);
     controller.addListener(_onVideoTick);
 
-    if (!mounted) return;
+    if (!mounted) {
+      controller.dispose();
+      return;
+    }
+
     setState(() {
       _videoController = controller;
       _videoDuration = controller.value.duration.inMilliseconds / 1000.0;
-      _currentPosition = 0.0;
-      _sliderValue = 0.0;
-      _positionNotifier.value = 0.0;
+      _segments = [];
+      _isComplete = false;
+      _completedChunks = 0;
       _statusText = 'Video dimuat: $displayName';
     });
 
@@ -2428,6 +2493,7 @@ class _PlayerPageState extends State<PlayerPage> {
         final loaded = decoded
             .map((e) => SubtitleSegment.fromJson(e as Map<String, dynamic>, 0))
             .toList();
+        normalizeAndClampSegments(loaded);
         _itemKeys.clear();
         for (int i = 0; i < loaded.length; i++) {
           _itemKeys[i] = GlobalKey();
@@ -2459,13 +2525,16 @@ class _PlayerPageState extends State<PlayerPage> {
           videoDur > 0 ? rawPos.clamp(0.0, videoDur).toDouble() : 0.0;
       if ((clamped - _positionNotifier.value).abs() >= 0.05) {
         _positionNotifier.value = clamped;
-        _sliderValue = clamped;
       }
     }
 
     _currentPosition = rawPos;
-    if (videoDur != _videoDuration && videoDur > 0 && mounted) {
+    if (videoDur > 0 && (videoDur - _videoDuration).abs() > 0.1 && mounted) {
       setState(() => _videoDuration = videoDur);
+    }
+
+    if (controller.value.isBuffering) {
+      return;
     }
 
     final double pos = rawPos + (_syncOffsetMs / 1000.0);
@@ -2497,12 +2566,14 @@ class _PlayerPageState extends State<PlayerPage> {
       if (foundKotoba == -1 && seg.kotoba.isNotEmpty) {
         for (int j = seg.kotoba.length - 1; j >= 0; j--) {
           final k = seg.kotoba[j];
-          if (pos >= k.start && (pos - k.end) < 0.25) {
+          if (pos >= k.start && (pos - k.end) < 0.08) {
             foundKotoba = j;
             break;
           }
         }
       }
+    } else {
+      foundKotoba = -1;
     }
 
     final segChanged = foundSeg != _activeSegNotifier.value;
@@ -2553,7 +2624,7 @@ class _PlayerPageState extends State<PlayerPage> {
       final double estOffset = (index / _segments.length) * maxScroll;
       _scrollController.animateTo(
         estOffset.clamp(0.0, maxScroll).toDouble(),
-        duration: const Duration(milliseconds: 220),
+        duration: const Duration(milliseconds: 200),
         curve: Curves.easeOutCubic,
       );
     }
@@ -2655,7 +2726,7 @@ class _PlayerPageState extends State<PlayerPage> {
     });
   }
 
-  List<Map<String, double>> _detectSpeechRanges(
+  List> _detectSpeechRanges(
     List<double> samples,
     int sampleRate,
   ) {
@@ -2679,7 +2750,7 @@ class _PlayerPageState extends State<PlayerPage> {
     if (maxRms <= 0.002) return [];
     final double threshold = math.max(0.012, maxRms * 0.14);
 
-    final List<Map<String, double>> ranges = [];
+    final List> ranges = [];
     bool inSpeech = false;
     int speechStartIdx = 0;
     int silenceCount = 0;
@@ -2825,7 +2896,8 @@ class _PlayerPageState extends State<PlayerPage> {
                 if (wEnd - wStart > maxWordDur) {
                   wEnd = wStart + maxWordDur;
                 }
-                seg.kotoba[k].start = wStart.clamp(safeStart, safeEnd).toDouble();
+                seg.kotoba[k].start =
+                    wStart.clamp(safeStart, safeEnd).toDouble();
                 seg.kotoba[k].end = wEnd
                     .clamp(seg.kotoba[k].start + 0.04, safeEnd)
                     .toDouble();
@@ -2895,6 +2967,9 @@ class _PlayerPageState extends State<PlayerPage> {
               seg.kotoba[k].hasPauseAfter = gap >= 0.25;
             }
             if (nKotoba > 0) {
+              seg.kotoba.last.end = seg.kotoba.last.end
+                  .clamp(seg.kotoba.last.start, safeEnd)
+                  .toDouble();
               seg.kotoba.last.hasPauseAfter = false;
             }
           } finally {
@@ -2931,6 +3006,7 @@ class _PlayerPageState extends State<PlayerPage> {
     } finally {
       recognizer.free();
     }
+    normalizeAndClampSegments(segments);
   }
 
   Future<void> _processVideo({bool resume = false}) async {
@@ -3072,7 +3148,7 @@ class _PlayerPageState extends State<PlayerPage> {
               allSegments.add(seg);
             }
           }
-          allSegments.sort((a, b) => a.start.compareTo(b.start));
+          normalizeAndClampSegments(allSegments);
 
           if (allSegments.isNotEmpty) {
             final lastThree = allSegments.length >= 3
@@ -3437,7 +3513,7 @@ Aturan ketat:
       final parts = candidates[0]['content']?['parts'] as List<dynamic>?;
       if (parts == null || parts.isEmpty) return [];
       final rawText = parts
-          .whereType<Map<String, dynamic>>()
+          .whereType>()
           .map((p) => p['text']?.toString() ?? '')
           .join('\n')
           .trim();
@@ -3750,8 +3826,9 @@ Aturan ketat:
                     builder: (context, posVal, _) {
                       final double maxDur =
                           _videoDuration > 0 ? _videoDuration : 1.0;
-                      final double remaining =
-                          (_videoDuration - posVal).clamp(0.0, maxDur).toDouble();
+                      final double remaining = (_videoDuration - posVal)
+                          .clamp(0.0, maxDur)
+                          .toDouble();
                       return Row(
                         children: [
                           Text(
@@ -3782,7 +3859,6 @@ Aturan ketat:
                                   _isDraggingSlider = true;
                                 },
                                 onChanged: (val) {
-                                  _sliderValue = val;
                                   _positionNotifier.value = val;
                                 },
                                 onChangeEnd: (val) {
